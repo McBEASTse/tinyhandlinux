@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use config::{Config, Shortcut};
+use config::{Config, PointerSide, ScrollStyles, Shortcut};
 use gtk::{cairo, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
@@ -22,7 +22,9 @@ struct Pointer {
     passthrough: Cell<bool>,
     fade: Duration,
     visual: RefCell<hand::Visual>,
+    side: Cell<PointerSide>,
     sounds: Cell<[bool; 2]>,
+    tap_sound: Cell<&'static str>,
     player: sound::Player,
     config: Config,
 }
@@ -44,8 +46,10 @@ struct Overlay {
     area: hand::Hand,
     pointer: Rc<Pointer>,
     toolbar: gtk::Box,
+    menu_at: Rc<Cell<Option<(i32, i32)>>>,
     styles: gtk::DropDown,
     mute: gtk::Button,
+    side: gtk::Button,
 }
 
 impl Overlay {
@@ -90,6 +94,10 @@ impl Overlay {
         } else {
             "Unmute"
         });
+        self.side.set_label(match self.pointer.side.get() {
+            PointerSide::Right => "From right",
+            PointerSide::Left => "From left",
+        });
         let styles: Vec<_> = hand::style_ids().zip(hand::titles()).map(|(id, title)| {
             serde_json::json!({"id": id, "name": title, "type": if id == "laser" { "laser" } else { "hand" }})
         }).collect();
@@ -98,6 +106,8 @@ impl Overlay {
             "active": self.window.is_visible(),
             "style": id,
             "soundOn": self.pointer.sound(),
+            "tapSound": self.pointer.tap_sound.get(),
+            "pointerSide": self.pointer.side.get().label(),
             "passthrough": self.pointer.passthrough.get(),
             "styles": styles,
         });
@@ -106,6 +116,29 @@ impl Overlay {
         {
             eprintln!("tinyhand: cannot write state: {err}");
         }
+    }
+
+    fn toggle_menu(&self, at: Option<(f64, f64)>) {
+        if self.pointer.config.toolbar || self.pointer.passthrough.get() {
+            return;
+        }
+        if self.toolbar.is_visible() {
+            self.hide_menu();
+        } else {
+            let center = (
+                f64::from(self.area.width()) / 2.0,
+                f64::from(self.area.height()) / 2.0,
+            );
+            let (x, y) = at.or(self.pointer.cursor.get()).unwrap_or(center);
+            self.menu_at.set(Some((x.round() as i32, y.round() as i32)));
+            self.toolbar.set_visible(true);
+            self.styles.grab_focus();
+        }
+    }
+
+    fn hide_menu(&self) {
+        self.menu_at.set(None);
+        self.toolbar.set_visible(false);
     }
 
     fn set_passthrough(&self, on: bool) {
@@ -118,7 +151,10 @@ impl Overlay {
         if let Some(surface) = self.window.surface() {
             let empty = cairo::Region::create();
             surface.set_input_region(on.then_some(&empty));
+            // The input region needs a Wayland commit even if the hidden menu does not redraw.
+            surface.queue_render();
         }
+        self.hide_menu();
         self.toolbar.set_visible(self.pointer.config.toolbar && !on);
         if on {
             self.pointer.cursor.set(None);
@@ -126,6 +162,16 @@ impl Overlay {
             self.area.queue_draw();
         }
     }
+}
+
+fn menu_position(cursor: i32, menu: i32, screen: i32) -> i32 {
+    const GAP: i32 = 12;
+    let origin = if cursor <= screen - menu - GAP {
+        cursor + GAP
+    } else {
+        cursor - GAP - menu
+    };
+    origin.clamp(0, (screen - menu).max(0))
 }
 
 fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
@@ -173,7 +219,7 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
             .begin((x, y), (area.height() as f32 * 0.0055).max(3.0), color);
         tapping.cursor.set(Some((x, y)));
         if tapping.sound() {
-            tapping.player.play(&tapping.config.tap_sound);
+            tapping.player.play(tapping.tap_sound.get());
         }
         if tapping.tap.replace(Some(Instant::now())).is_none() {
             let tapping = Rc::clone(&tapping);
@@ -280,10 +326,17 @@ fn run(daemon: bool) -> Result {
 
     let exit = Shortcut::parse(&config.keys.exit)?;
     let clear = Shortcut::parse(&config.keys.clear)?;
+    let menu_key = Shortcut::parse(&config.keys.menu)?;
+    let sound_index = sound::choices()
+        .position(|(id, _)| id == config.tap_sound)
+        .expect("validated tap sound");
+    let tap_sound = sound::choices().nth(sound_index).unwrap().0;
     let pointer = Rc::new(Pointer {
         visual: RefCell::new(hand::Visual::load(&config.style)?),
+        side: Cell::new(config.pointer_side),
         fade: Duration::from_secs_f64(config.fade_seconds),
         sounds: Cell::new([config.hand_sound, config.laser_sound]),
+        tap_sound: Cell::new(tap_sound),
         config,
         cursor: Cell::default(),
         tap: Cell::default(),
@@ -297,21 +350,63 @@ fn run(daemon: bool) -> Result {
 
     let layer = gtk::Overlay::new();
     layer.set_child(Some(&area));
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let pinned = pointer.config.toolbar;
+    let toolbar = gtk::Box::new(
+        if pinned {
+            gtk::Orientation::Horizontal
+        } else {
+            gtk::Orientation::Vertical
+        },
+        6,
+    );
     toolbar.add_css_class("tinyhand-toolbar");
-    toolbar.set_halign(gtk::Align::Center);
-    toolbar.set_valign(gtk::Align::End);
-    toolbar.set_margin_bottom(18);
-    toolbar.set_visible(pointer.config.toolbar);
+    toolbar.set_cursor_from_name(Some("default"));
+    if pinned {
+        toolbar.set_halign(gtk::Align::Center);
+        toolbar.set_valign(gtk::Align::End);
+        toolbar.set_margin_bottom(18);
+    }
+    toolbar.set_visible(pinned);
+    let menu_at = Rc::new(Cell::new(None));
+    let anchor = Rc::clone(&menu_at);
+    layer.connect_get_child_position(move |layer, child| {
+        let (x, y) = anchor.get()?;
+        let width = child
+            .measure(gtk::Orientation::Horizontal, -1)
+            .1
+            .min(layer.width());
+        let height = child
+            .measure(gtk::Orientation::Vertical, width)
+            .1
+            .min(layer.height());
+        Some(gdk::Rectangle::new(
+            menu_position(x, width, layer.width()),
+            menu_position(y, height, layer.height()),
+            width,
+            height,
+        ))
+    });
     let names: Vec<_> = hand::titles().collect();
     let styles = gtk::DropDown::from_strings(&names);
     styles.set_tooltip_text(Some("Pointer style"));
+    let sound_names: Vec<_> = sound::choices().map(|(_, name)| name).collect();
+    let tap_sounds = gtk::DropDown::from_strings(&sound_names);
+    tap_sounds.set_tooltip_text(Some("Tap sound"));
+    tap_sounds.set_selected(sound_index as u32);
+    let side = gtk::Button::new();
+    side.set_tooltip_text(Some("Switch the side the hand comes from"));
     let mute = gtk::Button::new();
     let clear_button = gtk::Button::with_label("Clear");
+    let hide_button = gtk::Button::with_label("Hide");
     let close_button = gtk::Button::with_label("Exit");
     toolbar.append(&styles);
+    toolbar.append(&tap_sounds);
     toolbar.append(&mute);
+    toolbar.append(&side);
     toolbar.append(&clear_button);
+    if !pinned {
+        toolbar.append(&hide_button);
+    }
     toolbar.append(&close_button);
     layer.add_overlay(&toolbar);
     window.set_child(Some(&layer));
@@ -320,9 +415,47 @@ fn run(daemon: bool) -> Result {
         area,
         pointer,
         toolbar,
+        menu_at,
         styles,
         mute,
+        side,
     });
+
+    let menu_button = overlay.pointer.config.keys.menu_button();
+    if !pinned && menu_button != 0 {
+        let click = gtk::GestureClick::new();
+        click.set_button(menu_button);
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&overlay);
+        click.connect_pressed(move |gesture, _, x, y| {
+            if let Some(overlay) = weak.upgrade() {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                overlay.toggle_menu(Some((x, y)));
+            }
+        });
+        layer.add_controller(click);
+    }
+    let scroll_mode = overlay.pointer.config.scroll_styles;
+    if scroll_mode != ScrollStyles::Inactive {
+        let scroll = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+        );
+        let weak = Rc::downgrade(&overlay);
+        scroll.connect_scroll(move |_, _, dy| {
+            if let Some(overlay) = weak.upgrade()
+                && let Some(step) = scroll_mode.step(dy)
+                && !overlay.pointer.passthrough.get()
+            {
+                let id = hand::adjacent_hand(overlay.pointer.visual.borrow().id(), step);
+                if let Err(err) = overlay.activate(&format!("style {id}")) {
+                    eprintln!("tinyhand: {err}");
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        overlay.area.add_controller(scroll);
+    }
 
     let weak = Rc::downgrade(&overlay);
     overlay.styles.connect_selected_notify(move |menu| {
@@ -331,6 +464,34 @@ fn run(daemon: bool) -> Result {
             && overlay.pointer.visual.borrow().id() != id
         {
             let _ = overlay.activate(&format!("style {id}"));
+        }
+    });
+    let weak = Rc::downgrade(&overlay);
+    tap_sounds.connect_selected_notify(move |menu| {
+        if let Some(overlay) = weak.upgrade()
+            && let Some((id, _)) = sound::choices().nth(menu.selected() as usize)
+        {
+            overlay.pointer.tap_sound.set(id);
+            overlay.pointer.player.play(id);
+            overlay.refresh();
+        }
+    });
+    let weak = Rc::downgrade(&overlay);
+    overlay.side.connect_clicked(move |_| {
+        if let Some(overlay) = weak.upgrade() {
+            let side = match overlay.pointer.side.get() {
+                PointerSide::Right => PointerSide::Left,
+                PointerSide::Left => PointerSide::Right,
+            };
+            overlay.pointer.side.set(side);
+            overlay.area.queue_draw();
+            overlay.refresh();
+        }
+    });
+    let weak = Rc::downgrade(&overlay);
+    hide_button.connect_clicked(move |_| {
+        if let Some(overlay) = weak.upgrade() {
+            overlay.hide_menu();
         }
     });
     for (button, command) in [
@@ -350,6 +511,10 @@ fn run(daemon: bool) -> Result {
     let weak = Rc::downgrade(&overlay);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         if let Some(overlay) = weak.upgrade() {
+            if !pinned && menu_key.is_some_and(|s| s.matches(key, modifiers)) {
+                overlay.toggle_menu(None);
+                return glib::Propagation::Stop;
+            }
             for (shortcut, command) in [(exit, "off"), (clear, "clear")] {
                 if shortcut.is_some_and(|s| s.matches(key, modifiers)) {
                     let _ = overlay.activate(command);
@@ -434,7 +599,9 @@ fn entry() -> Result {
         [arg] if arg == "--daemon" => run(true),
         [arg] if arg == "service-toggle" => control::service_toggle(),
         [arg] if arg == "--print-config" => {
-            print!("{}", toml::to_string_pretty(&Config::default())?);
+            let mut config = Config::default();
+            config.keys.menu_button = Some(config.keys.menu_button());
+            print!("{}", toml::to_string_pretty(&config)?);
             Ok(())
         }
         [arg] if arg == "--check-config" => {
@@ -486,5 +653,15 @@ fn main() -> std::process::ExitCode {
             eprintln!("tinyhand: {err}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn floating_menu_stays_on_screen() {
+        assert_eq!(super::menu_position(100, 200, 800), 112);
+        assert_eq!(super::menu_position(780, 200, 800), 568);
+        assert_eq!(super::menu_position(10, 200, 100), 0);
     }
 }

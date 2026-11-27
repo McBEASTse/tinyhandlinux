@@ -3,17 +3,27 @@ use std::{cell::Cell, ffi::OsStr, rc::Rc};
 use gtk::{gio, glib};
 
 macro_rules! samples {
-    ($id:expr; $($name:literal),+) => {
-        match $id {
-            $($name => Some(include_bytes!(concat!("../assets/sounds/tap_", $name, ".wav"))),)+
-            _ => None,
-        }
+    ($($id:literal => $name:literal),+ $(,)?) => {
+        &[$(($id, $name, include_bytes!(concat!("../assets/sounds/tap_", $id, ".wav"))),)+]
     };
 }
 
+const SAMPLES: &[(&str, &str, &[u8])] = samples! {
+    "thock" => "Thock", "click" => "Click", "tock" => "Tock", "clack" => "Clack",
+    "typewriter" => "Typewriter", "snap" => "Snap", "wood" => "Wood block",
+    "pop" => "Pop", "boop" => "Boop", "blip" => "Blip", "coin" => "Coin",
+    "pew" => "Pew", "squeak" => "Squeak", "quack" => "Quack", "chirp" => "Chirp",
+};
+
+pub fn choices() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SAMPLES.iter().map(|&(id, name, _)| (id, name))
+}
+
 pub fn sample(id: &str) -> Option<&'static [u8]> {
-    samples!(id; "blip", "boop", "chirp", "clack", "click", "coin", "pew", "pop", "quack",
-        "snap", "squeak", "thock", "tock", "typewriter", "wood")
+    SAMPLES
+        .iter()
+        .find(|sample| sample.0 == id)
+        .map(|sample| sample.2)
 }
 
 #[derive(Default)]
@@ -53,9 +63,12 @@ impl Player {
 mod tests {
     #[test]
     fn sample_matches_pipewire_pcm_format() {
-        let wav = super::sample("thock").unwrap();
-        assert_eq!(&wav[36..40], b"data");
-        assert_eq!(&wav[22..28], &[1, 0, 0x44, 0xac, 0, 0]);
-        assert_eq!(&wav[34..36], &[16, 0]);
+        assert_eq!(super::choices().count(), 15);
+        for (id, _) in super::choices() {
+            let wav = super::sample(id).unwrap();
+            assert_eq!(&wav[36..40], b"data");
+            assert_eq!(&wav[22..28], &[1, 0, 0x44, 0xac, 0, 0]);
+            assert_eq!(&wav[34..36], &[16, 0]);
+        }
     }
 }

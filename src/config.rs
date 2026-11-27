@@ -11,6 +11,8 @@ pub struct Config {
     pub ink_color: String,
     pub fade_seconds: f64,
     pub toolbar: bool,
+    pub pointer_side: PointerSide,
+    pub scroll_styles: ScrollStyles,
     pub hand_sound: bool,
     pub laser_sound: bool,
     pub tap_sound: String,
@@ -24,12 +26,49 @@ impl Default for Config {
             pointer_size: 0.13,
             ink_color: "match".into(),
             fade_seconds: 3.0,
-            toolbar: true,
+            toolbar: false,
+            pointer_side: PointerSide::Right,
+            scroll_styles: ScrollStyles::Default,
             hand_sound: true,
             laser_sound: false,
             tap_sound: "thock".into(),
             keys: Keys::default(),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerSide {
+    Right,
+    Left,
+}
+
+impl PointerSide {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollStyles {
+    Inactive,
+    Default,
+    Invert,
+}
+
+impl ScrollStyles {
+    pub fn step(self, dy: f64) -> Option<isize> {
+        let direction = match self {
+            Self::Inactive => return None,
+            Self::Default => 1,
+            Self::Invert => -1,
+        };
+        (dy.is_finite() && dy != 0.0).then(|| dy.signum() as isize * direction)
     }
 }
 
@@ -42,6 +81,8 @@ pub struct Keys {
     pub arrow: String,
     pub passthrough: String,
     pub pointer_button: u32,
+    pub menu_button: Option<u32>,
+    pub menu: String,
 }
 
 impl Default for Keys {
@@ -53,7 +94,16 @@ impl Default for Keys {
             arrow: "Super".into(),
             passthrough: "Ctrl+Alt+P".into(),
             pointer_button: 1,
+            menu_button: None,
+            menu: String::new(),
         }
+    }
+}
+
+impl Keys {
+    pub fn menu_button(&self) -> u32 {
+        self.menu_button
+            .unwrap_or(if self.pointer_button == 3 { 2 } else { 3 })
     }
 }
 
@@ -98,11 +148,21 @@ impl Config {
         if !(1..=32).contains(&config.keys.pointer_button) {
             return Err("keys.pointer_button must be a GTK mouse button number (1–32)".into());
         }
+        let menu_button = config.keys.menu_button();
+        if menu_button > 32 {
+            return Err(
+                "keys.menu_button must be 0 (disabled) or a GTK mouse button number (1–32)".into(),
+            );
+        }
+        if !config.toolbar && menu_button == config.keys.pointer_button {
+            return Err("keys.menu_button and keys.pointer_button must differ".into());
+        }
         let binds = [
             Shortcut::parse(&config.keys.toggle)?,
             Shortcut::parse(&config.keys.clear)?,
             Shortcut::parse(&config.keys.exit)?,
             Shortcut::parse(&config.keys.passthrough)?,
+            Shortcut::parse(&config.keys.menu)?,
         ];
         for (i, bind) in binds.iter().enumerate() {
             if bind.is_some() && binds[..i].contains(bind) {
@@ -229,5 +289,29 @@ mod tests {
         assert!(Config::parse("[keys]\ntoggle = 'H; exec touch bad'\n").is_err());
         assert!(Config::parse("[keys]\nclear = 'ctrl+alt+h'\n").is_err());
         assert!(Config::parse("[keys]\npointer_button = 0\n").is_err());
+    }
+
+    #[test]
+    fn menu_does_not_steal_existing_right_button_draw_binding() {
+        let defaults = Config::parse("").unwrap();
+        assert!(!defaults.toolbar);
+        assert_eq!(defaults.keys.menu_button(), 3);
+        assert_eq!(defaults.pointer_side, PointerSide::Right);
+        let custom = Config::parse("[keys]\npointer_button = 3\nmenu = 'F2'\n").unwrap();
+        assert_eq!(custom.keys.menu_button(), 2);
+        assert!(Config::parse("[keys]\nmenu_button = 1\n").is_err());
+        let disabled = Config::parse("[keys]\nmenu_button = 0\n").unwrap();
+        assert_eq!(disabled.keys.menu_button(), 0);
+    }
+
+    #[test]
+    fn scroll_modes_follow_or_reverse_vertical_direction() {
+        assert_eq!(ScrollStyles::Default.step(1.0), Some(1));
+        assert_eq!(ScrollStyles::Default.step(-0.5), Some(-1));
+        assert_eq!(ScrollStyles::Invert.step(-1.0), Some(1));
+        assert_eq!(ScrollStyles::Invert.step(1.0), Some(-1));
+        assert_eq!(ScrollStyles::Inactive.step(1.0), None);
+        assert_eq!(ScrollStyles::Default.step(0.0), None);
+        assert!(Config::parse("scroll_styles = 'backwards'").is_err());
     }
 }

@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::ObjectSubclassIsExt};
 
+use crate::config::PointerSide;
 use crate::{Pointer, TAP_DURATION};
 
 struct Style {
@@ -48,6 +49,15 @@ pub fn style_ids() -> impl Iterator<Item = &'static str> {
 
 pub fn titles() -> impl Iterator<Item = &'static str> {
     STYLES.iter().map(|style| style.title).chain(["Laser dot"])
+}
+
+pub fn adjacent_hand(id: &str, step: isize) -> &'static str {
+    let count = STYLES.len() as isize;
+    let index = STYLES
+        .iter()
+        .position(|style| style.id == id)
+        .map_or(if step < 0 { 0 } else { -1 }, |i| i as isize);
+    STYLES[(index + step).rem_euclid(count) as usize].id
 }
 
 glib::wrapper! {
@@ -107,11 +117,11 @@ mod imp {
             let widget = self.obj();
             pointer.visual.borrow().snapshot(
                 snapshot,
-                widget.width(),
-                widget.height(),
+                (widget.width(), widget.height()),
                 cursor,
                 press,
                 pointer.config.pointer_size,
+                pointer.side.get(),
             );
         }
     }
@@ -134,17 +144,24 @@ impl Sprites {
 
     fn nodes(
         &self,
-        width: i32,
-        height: i32,
+        (width, height): (i32, i32),
         cursor: (f64, f64),
         press: f64,
         size: f64,
+        side: PointerSide,
     ) -> [gsk::TransformNode; 2] {
         let style = self.style;
-        let pose = style.pose(f64::from(width), f64::from(height), cursor, press, size);
-        let transform = gsk::Transform::new()
-            .translate(&graphene::Point::new(cursor.0 as f32, cursor.1 as f32))
-            .rotate(pose.angle.to_degrees() as f32);
+        let width = f64::from(width);
+        let mut transform = gsk::Transform::new()
+            .translate(&graphene::Point::new(cursor.0 as f32, cursor.1 as f32));
+        let aim = if side == PointerSide::Left {
+            transform = transform.scale(-1.0, 1.0);
+            (width - cursor.0, cursor.1)
+        } else {
+            cursor
+        };
+        let pose = style.pose(width, f64::from(height), aim, press, size);
+        let transform = transform.rotate(pose.angle.to_degrees() as f32);
         let node = |texture: &gdk::Texture, left, top, height: f64| {
             let bounds = graphene::Rect::new(
                 ((left - style.tip_x) * pose.scale) as f32,
@@ -192,18 +209,18 @@ impl Visual {
     fn snapshot(
         &self,
         snapshot: &gtk::Snapshot,
-        width: i32,
-        height: i32,
+        dimensions: (i32, i32),
         cursor: (f64, f64),
         press: f64,
         size: f64,
+        side: PointerSide,
     ) {
         if let Some(sprites) = &self.0 {
-            for node in sprites.nodes(width, height, cursor, press, size) {
+            for node in sprites.nodes(dimensions, cursor, press, size, side) {
                 snapshot.append_node(node);
             }
         } else {
-            let r = (f64::from(height) * 0.0038 * size / 0.13).max(4.0) as f32
+            let r = (f64::from(dimensions.1) * 0.0038 * size / 0.13).max(4.0) as f32
                 * (1.0 + 0.2 * press as f32);
             let center = graphene::Point::new(cursor.0 as f32, cursor.1 as f32);
             snapshot.append_radial_gradient(
@@ -285,6 +302,34 @@ mod tests {
     }
 
     #[test]
+    fn wheel_wraps_hands_and_leaves_laser_in_either_direction() {
+        let first = STYLES[0].id;
+        let last = STYLES.last().unwrap().id;
+        assert_eq!(adjacent_hand(first, -1), last);
+        assert_eq!(adjacent_hand(last, 1), first);
+        assert_eq!(adjacent_hand("laser", -1), last);
+        assert_eq!(adjacent_hand("laser", 1), first);
+    }
+
+    #[test]
+    fn left_side_mirrors_the_rod_and_hand_about_the_cursor() {
+        let sprites = Sprites::load(&STYLES[0]).unwrap();
+        let right = sprites.nodes((800, 600), (300.0, 200.0), 0.0, 0.13, PointerSide::Right);
+        let left = sprites.nodes((800, 600), (500.0, 200.0), 0.0, 0.13, PointerSide::Left);
+        for (right, left) in right.iter().zip(&left) {
+            for point in [
+                graphene::Point::new(0.0, 0.0),
+                graphene::Point::new(10.0, 250.0),
+            ] {
+                let r = right.transform().transform_point(&point);
+                let l = left.transform().transform_point(&point);
+                assert!((r.x() + l.x() - 800.0).abs() < 0.001);
+                assert!((r.y() - l.y()).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn finger_is_drawn_at_cursor_even_during_tap() {
         let style = &STYLES[0];
         let sprites = Sprites::load(style).unwrap();
@@ -292,7 +337,7 @@ mod tests {
         for press in [0.0, 1.0] {
             let mut output = ImageSurface::create(Format::ARgb32, 800, 600).unwrap();
             let cr = Context::new(&output).unwrap();
-            for node in sprites.nodes(800, 600, (400.0, 300.0), press, 0.13) {
+            for node in sprites.nodes((800, 600), (400.0, 300.0), press, 0.13, PointerSide::Right) {
                 node.as_ref().draw(&cr);
             }
             drop(cr);
