@@ -1,10 +1,21 @@
 use std::cell::OnceCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::ObjectSubclassIsExt};
 
 use crate::config::PointerSide;
-use crate::{Pointer, TAP_DURATION};
+use crate::{Pointer, RELEASE_DURATION};
+
+fn press_amount(held: bool, released_ago: Option<Duration>) -> f64 {
+    if held {
+        1.0
+    } else {
+        released_ago.map_or(0.0, |age| {
+            1.0 - age.div_duration_f64(RELEASE_DURATION).min(1.0)
+        })
+    }
+}
 
 struct Style {
     id: &'static str,
@@ -81,7 +92,7 @@ mod imp {
         subclass::prelude::*,
     };
 
-    use super::{OnceCell, Pointer, Rc, TAP_DURATION};
+    use super::{OnceCell, Pointer, Rc, press_amount};
 
     #[derive(Default)]
     pub struct Hand {
@@ -102,7 +113,8 @@ mod imp {
             let Some(pointer) = self.state.get() else {
                 return;
             };
-            pointer.ink.borrow().snapshot(snapshot, pointer.fade);
+            let ink = pointer.ink.borrow();
+            ink.snapshot(snapshot, pointer.fade);
             let Some(cursor) = pointer.cursor.get() else {
                 // Wayland needs an initial buffer before it can deliver pointer events.
                 snapshot.append_node(gsk::ColorNode::new(
@@ -111,9 +123,10 @@ mod imp {
                 ));
                 return;
             };
-            let press = pointer.tap.get().map_or(0.0, |start| {
-                1.0 - (start.elapsed().as_secs_f64() / TAP_DURATION.as_secs_f64()).min(1.0)
-            });
+            let press = press_amount(
+                ink.is_held(),
+                pointer.released_at.get().map(|released| released.elapsed()),
+            );
             let widget = self.obj();
             pointer.visual.borrow().snapshot(
                 snapshot,
@@ -327,6 +340,15 @@ mod tests {
                 assert!((r.y() - l.y()).abs() < 0.001);
             }
         }
+    }
+
+    #[test]
+    fn held_pointer_stays_fully_pressed_until_release() {
+        assert_eq!(press_amount(true, Some(RELEASE_DURATION * 10)), 1.0);
+        assert_eq!(press_amount(false, Some(Duration::ZERO)), 1.0);
+        assert_eq!(press_amount(false, Some(RELEASE_DURATION / 2)), 0.5);
+        assert_eq!(press_amount(false, Some(RELEASE_DURATION * 2)), 0.0);
+        assert_eq!(press_amount(false, None), 0.0);
     }
 
     #[test]

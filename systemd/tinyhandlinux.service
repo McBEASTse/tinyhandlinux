@@ -1,0 +1,8 @@
+[Unit]
+Description=TinyHandLinux Wayland presentation pointer
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=app.tinyhand.Linux
+ExecStart=/usr/bin/tinyhandlinux --daemon

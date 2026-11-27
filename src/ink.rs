@@ -33,6 +33,10 @@ impl Stroke {
 }
 
 impl Ink {
+    pub fn is_held(&self) -> bool {
+        self.live.is_some()
+    }
+
     pub fn begin(&mut self, start: Point, width: f32, color: gdk::RGBA) {
         self.live = Some(Stroke {
             points: vec![start],
@@ -160,11 +164,15 @@ mod tests {
     fn clicks_do_not_draw_and_fade_starts_after_delay() {
         let mut ink = Ink::default();
         ink.begin((0.0, 0.0), 5.0, gdk::RGBA::WHITE);
+        assert!(ink.is_held());
         assert!(!ink.extend((2.0, 0.0), false));
         assert_eq!(ink.finish(), Release::Tap);
+        assert!(!ink.is_held());
         ink.begin((0.0, 0.0), 5.0, gdk::RGBA::WHITE);
         assert!(ink.extend((20.0, 20.0), true));
+        assert!(ink.is_held());
         assert_eq!(ink.finish(), Release::Stroke);
+        assert!(!ink.is_held());
         ink.begin((0.0, 0.0), 5.0, gdk::RGBA::WHITE);
         ink.cancel();
         assert_eq!(ink.finish(), Release::Cancelled);

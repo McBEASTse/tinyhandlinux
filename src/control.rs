@@ -48,7 +48,7 @@ pub fn service_toggle() -> Result<(), Box<dyn std::error::Error>> {
     }
     for args in [
         ["import-environment", "WAYLAND_DISPLAY"],
-        ["start", "tinyhand.service"],
+        ["start", "tinyhandlinux.service"],
     ] {
         if !std::process::Command::new("systemctl")
             .arg("--user")

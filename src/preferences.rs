@@ -15,6 +15,8 @@ pub struct Preferences {
     pub pointer_side: Option<PointerSide>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hand_sound: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ink_color: Option<String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -58,6 +60,11 @@ impl Preferences {
         if let Some(sound) = self.hand_sound {
             config.hand_sound = sound;
         }
+        if let Some(color) = &self.ink_color
+            && crate::config::valid_ink_color(color)
+        {
+            config.ink_color.clone_from(color);
+        }
     }
 
     pub fn save(&self) -> crate::Result {
@@ -74,9 +81,10 @@ mod tests {
 
     #[test]
     fn saved_values_override_config_without_freezing_other_defaults() {
-        let text = r#"style = "laser"
+        let text = r##"style = "laser"
 hand_sound = false
-"#;
+ink_color = "#12AB9F"
+"##;
         let preferences: Preferences = toml::from_str(text).unwrap();
         let mut config = Config::default();
         config.tap_sound = "wood".into();
@@ -84,6 +92,7 @@ hand_sound = false
         preferences.apply(&mut config);
         assert_eq!(config.style, "laser");
         assert!(!config.hand_sound);
+        assert_eq!(config.ink_color, "#12AB9F");
         assert_eq!(config.tap_sound, "wood");
         assert_eq!(config.pointer_side, PointerSide::Right);
         assert!(!toml::to_string(&preferences).unwrap().contains("tap_sound"));
@@ -92,10 +101,12 @@ hand_sound = false
     #[test]
     fn unavailable_saved_styles_and_sounds_do_not_override_config() {
         let preferences: Preferences =
-            toml::from_str("style = 'unknown'\ntap_sound = 'unknown'\n").unwrap();
+            toml::from_str("style = 'unknown'\ntap_sound = 'unknown'\nink_color = '#nope'\n")
+                .unwrap();
         let mut config = Config::default();
         preferences.apply(&mut config);
         assert_eq!(config.style, "lavender");
         assert_eq!(config.tap_sound, "thock");
+        assert_eq!(config.ink_color, "match");
     }
 }

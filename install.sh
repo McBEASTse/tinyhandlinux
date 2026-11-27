@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-die() { printf 'tinyhand: %s\n' "$*" >&2; exit 1; }
+die() { printf 'tinyhandlinux: %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" != 0 ] || die 'Run this installer as your user, not with sudo.'
 cd "$(dirname "$0")"
 
@@ -18,19 +18,21 @@ case ${XDG_CONFIG_HOME:-} in
 esac
 
 cargo build --release --locked --target-dir target
-target/release/tinyhand --check-config
-install -Dm755 target/release/tinyhand "$HOME/.local/bin/tinyhand"
-install -Dm644 systemd/tinyhand.service "$config_home/systemd/user/tinyhand.service"
+target/release/tinyhandlinux --check-config
+install -Dm755 target/release/tinyhandlinux "$HOME/.local/bin/tinyhandlinux"
+install -d "$config_home/systemd/user"
+sed 's|^ExecStart=/usr/bin/|ExecStart=%h/.local/bin/|' systemd/tinyhandlinux.service \
+    > "$config_home/systemd/user/tinyhandlinux.service"
 systemctl --user daemon-reload
-systemctl --user try-restart tinyhand.service
+systemctl --user try-restart tinyhandlinux.service
 
 cat <<'EOF'
 TinyHand installed. To show it now from a Hyprland terminal:
-  ~/.local/bin/tinyhand service-toggle
+  ~/.local/bin/tinyhandlinux service-toggle
 
 Add to hyprland.conf:
-  bind = SUPER, H, exec, ~/.local/bin/tinyhand service-toggle
+  bind = SUPER, H, exec, ~/.local/bin/tinyhandlinux service-toggle
 Or to hyprland.lua:
-  hl.bind("SUPER + H", hl.dsp.exec_cmd("~/.local/bin/tinyhand service-toggle"))
+  hl.bind("SUPER + H", hl.dsp.exec_cmd("~/.local/bin/tinyhandlinux service-toggle"))
 Then run: hyprctl reload
 EOF

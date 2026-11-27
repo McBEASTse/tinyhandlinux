@@ -2,6 +2,7 @@ mod config;
 mod control;
 mod hand;
 mod ink;
+mod palette;
 mod preferences;
 mod sound;
 
@@ -14,13 +15,14 @@ use gtk::{cairo, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use preferences::Preferences;
 
-const TAP_DURATION: Duration = Duration::from_millis(150);
+const RELEASE_DURATION: Duration = Duration::from_millis(150);
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 struct Pointer {
     cursor: Cell<Option<(f64, f64)>>,
-    tap: Cell<Option<Instant>>,
+    released_at: Cell<Option<Instant>>,
     ink: RefCell<ink::Ink>,
+    ink_color: RefCell<String>,
     passthrough: Cell<bool>,
     fade: Duration,
     visual: RefCell<hand::Visual>,
@@ -29,12 +31,6 @@ struct Pointer {
     tap_sound: Cell<&'static str>,
     player: sound::Player,
     config: Config,
-}
-
-impl Pointer {
-    fn sound(&self) -> bool {
-        self.hand_sound.get() && self.visual.borrow().id() != "laser"
-    }
 }
 
 struct Overlay {
@@ -104,13 +100,10 @@ impl Overlay {
         if self.styles.selected() != selected {
             self.styles.set_selected(selected);
         }
-        self.mute.set_label(if self.pointer.sound() {
-            "Mute"
-        } else {
-            "Unmute"
-        });
-        self.mute.set_sensitive(id != "laser");
-        if self.pointer.sound() && self.window.is_visible() && !self.pointer.passthrough.get() {
+        let sound_on = self.pointer.hand_sound.get();
+        self.mute
+            .set_label(if sound_on { "Mute" } else { "Unmute" });
+        if sound_on && self.window.is_visible() && !self.pointer.passthrough.get() {
             self.pointer.player.prepare(self.pointer.tap_sound.get());
         } else {
             self.pointer.player.stop();
@@ -126,8 +119,9 @@ impl Overlay {
             "pid": std::process::id(),
             "active": self.window.is_visible(),
             "style": id,
-            "soundOn": self.pointer.sound(),
+            "soundOn": sound_on,
             "tapSound": self.pointer.tap_sound.get(),
+            "inkColor": self.pointer.ink_color.borrow().as_str(),
             "pointerSide": self.pointer.side.get().label(),
             "passthrough": self.pointer.passthrough.get(),
             "styles": styles,
@@ -228,10 +222,11 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
         if tapping.passthrough.get() {
             return;
         }
-        let color = if tapping.config.ink_color == "match" {
+        let ink_color = tapping.ink_color.borrow();
+        let color = if ink_color.as_str() == "match" {
             tapping.visual.borrow().color()
         } else {
-            &tapping.config.ink_color
+            &ink_color
         };
         let color = gdk::RGBA::parse(color).unwrap_or(gdk::RGBA::WHITE);
         tapping
@@ -239,22 +234,6 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
             .borrow_mut()
             .begin((x, y), (area.height() as f32 * 0.0055).max(3.0), color);
         tapping.cursor.set(Some((x, y)));
-        if tapping.tap.replace(Some(Instant::now())).is_none() {
-            let tapping = Rc::clone(&tapping);
-            area.add_tick_callback(move |area, _| {
-                area.queue_draw();
-                if tapping
-                    .tap
-                    .get()
-                    .is_some_and(|start| start.elapsed() < TAP_DURATION)
-                {
-                    glib::ControlFlow::Continue
-                } else {
-                    tapping.tap.set(None);
-                    glib::ControlFlow::Break
-                }
-            });
-        }
         area.queue_draw();
     });
     let drawing = Rc::clone(pointer);
@@ -274,15 +253,37 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
     let drawing = Rc::clone(pointer);
     drag.connect_drag_end(move |drag, dx, dy| {
         update(drag, dx, dy);
-        match drawing.ink.borrow_mut().finish() {
-            ink::Release::Tap if drawing.sound() && !drawing.passthrough.get() => {
-                drawing.player.play();
-                return;
-            }
-            ink::Release::Stroke if !drawing.fade.is_zero() => (),
-            _ => return,
+        let release = drawing.ink.borrow_mut().finish();
+        if release == ink::Release::Cancelled {
+            return;
         }
         let Some(area) = drag.widget() else { return };
+        if drawing.released_at.replace(Some(Instant::now())).is_none() {
+            let drawing = Rc::clone(&drawing);
+            area.add_tick_callback(move |area, _| {
+                area.queue_draw();
+                if drawing
+                    .released_at
+                    .get()
+                    .is_some_and(|start| start.elapsed() < RELEASE_DURATION)
+                {
+                    glib::ControlFlow::Continue
+                } else {
+                    drawing.released_at.set(None);
+                    glib::ControlFlow::Break
+                }
+            });
+        }
+        area.queue_draw();
+        if release == ink::Release::Tap {
+            if drawing.hand_sound.get() && !drawing.passthrough.get() {
+                drawing.player.play();
+            }
+            return;
+        }
+        if drawing.fade.is_zero() {
+            return;
+        }
         let area = area.downgrade();
         let drawing = Rc::clone(&drawing);
         glib::timeout_add_local_once(drawing.fade + Duration::from_millis(1), move || {
@@ -362,9 +363,10 @@ fn run(daemon: bool) -> Result {
         fade: Duration::from_secs_f64(config.fade_seconds),
         hand_sound: Cell::new(config.hand_sound),
         tap_sound: Cell::new(tap_sound),
+        ink_color: RefCell::new(config.ink_color.clone()),
         config,
         cursor: Cell::default(),
-        tap: Cell::default(),
+        released_at: Cell::default(),
         ink: RefCell::default(),
         passthrough: Cell::default(),
         player: sound::Player::default(),
@@ -446,6 +448,20 @@ fn run(daemon: bool) -> Result {
         mute,
         side,
     });
+    let weak = Rc::downgrade(&overlay);
+    let (ink_colors, ink_popup) =
+        palette::menu(&overlay.pointer.ink_color.borrow(), move |color| {
+            if let Some(overlay) = weak.upgrade()
+                && overlay.pointer.ink_color.borrow().as_str() != color
+            {
+                overlay.pointer.ink_color.replace(color.to_owned());
+                overlay.remember(|prefs| prefs.ink_color = Some(color.to_owned()));
+                overlay.refresh();
+            }
+        });
+    overlay
+        .toolbar
+        .insert_child_after(&ink_colors, Some(&overlay.side));
 
     let menu_button = overlay.pointer.config.keys.menu_button();
     if !pinned && menu_button != 0 {
@@ -537,6 +553,9 @@ fn run(daemon: bool) -> Result {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(&overlay);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
+        if ink_popup.is_mapped() {
+            return glib::Propagation::Proceed;
+        }
         if let Some(overlay) = weak.upgrade() {
             if !pinned && menu_key.is_some_and(|s| s.matches(key, modifiers)) {
                 overlay.toggle_menu(None);
@@ -652,11 +671,15 @@ fn entry() -> Result {
             }
             Ok(())
         }
+        [arg] if matches!(arg.as_str(), "--version" | "-V") => {
+            println!("tinyhandlinux {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         [arg] if matches!(arg.as_str(), "--help" | "-h") => {
             println!(
-                "Usage: tinyhand [--daemon | --print-config | --check-config | --bindings conf|lua]
-       tinyhand on|off|toggle|service-toggle|clear|passthrough|status|list-styles
-       tinyhand style <id> | sound on|off|toggle | tinyhand://<action>"
+                "Usage: tinyhandlinux [--daemon | --version | --print-config | --check-config | --bindings conf|lua]
+       tinyhandlinux on|off|toggle|service-toggle|clear|passthrough|status|list-styles
+       tinyhandlinux style <id> | sound on|off|toggle | tinyhand://<action>"
             );
             Ok(())
         }
@@ -667,7 +690,7 @@ fn entry() -> Result {
         _ => {
             let command = args.join(" ");
             if !control::valid(&command) {
-                return Err("unknown command (see tinyhand --help)".into());
+                return Err("unknown command (see tinyhandlinux --help)".into());
             }
             control::send(&command)
         }
