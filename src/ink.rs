@@ -5,6 +5,13 @@ use gtk::{gdk, gsk, prelude::*};
 type Point = (f64, f64);
 const FADE: f64 = 0.35;
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Release {
+    Tap,
+    Stroke,
+    Cancelled,
+}
+
 #[derive(Default)]
 pub struct Ink {
     live: Option<Stroke>,
@@ -54,16 +61,22 @@ impl Ink {
         changed && stroke.points.len() > 1
     }
 
-    pub fn finish(&mut self) -> bool {
-        let Some(node) = self.live.take().and_then(|stroke| stroke.node()) else {
-            return false;
+    pub fn finish(&mut self) -> Release {
+        let Some(stroke) = self.live.take() else {
+            return Release::Cancelled;
+        };
+        if stroke.points.len() == 1 {
+            return Release::Tap;
+        }
+        let Some(node) = stroke.node() else {
+            return Release::Cancelled;
         };
         // shortcut: keep at most 128 strokes until a persistent annotation canvas is needed.
         if self.done.len() == 128 {
             self.done.remove(0);
         }
         self.done.push((node, Instant::now()));
-        true
+        Release::Stroke
     }
 
     pub fn cancel(&mut self) {
@@ -148,10 +161,13 @@ mod tests {
         let mut ink = Ink::default();
         ink.begin((0.0, 0.0), 5.0, gdk::RGBA::WHITE);
         assert!(!ink.extend((2.0, 0.0), false));
-        assert!(!ink.finish());
+        assert_eq!(ink.finish(), Release::Tap);
         ink.begin((0.0, 0.0), 5.0, gdk::RGBA::WHITE);
         assert!(ink.extend((20.0, 20.0), true));
-        assert!(ink.finish());
+        assert_eq!(ink.finish(), Release::Stroke);
+        ink.begin((0.0, 0.0), 5.0, gdk::RGBA::WHITE);
+        ink.cancel();
+        assert_eq!(ink.finish(), Release::Cancelled);
         let delay = Duration::from_secs(3);
         assert_eq!(opacity(delay, delay), 1.0);
         assert_eq!(opacity(Duration::from_secs(4), delay), 0.0);

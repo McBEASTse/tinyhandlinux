@@ -5,7 +5,7 @@ A toy hand on a stick that points at things on your screen. TinyHandLinux is a R
 | Default | Action |
 |---|---|
 | `Super+H` in the quick-start example | Start TinyHand and show the hand / stop TinyHand |
-| Left click | Tap without clicking the app behind |
+| Left click | Tap without clicking the app behind; the sound plays on release |
 | Left drag | Draw |
 | Right click | Open the menu next to the pointer, or close it |
 | Scroll down / up | Next / previous hand |
@@ -14,7 +14,7 @@ A toy hand on a stick that points at things on your screen. TinyHandLinux is a R
 | `Escape` | Clear and hide the overlay |
 | `Ctrl+Alt+P` | Toggle click-through; drawings stay visible, the hand and toolbar hide |
 
-The menu is hidden by default. Right-click to open it, then right-click again or choose **Hide** to close just the menu. It offers all 36 original hands, the laser dot, all 15 original tap sounds, mute, pointer side, clear and exit. Choosing a sound previews it. Choose **From right** or **From left** to switch sides; the hand is mirrored on the left and its fingertip stays at the pointer. Set `toolbar = true` to keep the menu at the bottom instead.
+The menu is hidden by default. Right-click to open it, then right-click again or choose **Hide** to close just the menu. It offers all 36 original hands, the laser dot, all 15 original tap sounds, mute, pointer side, clear and exit. The selected sound plays on the next tap, not when you select it. Drawing and the laser dot are silent. A new tap interrupts the previous sound and restarts it. Choose **From right** or **From left** to switch sides; the hand is mirrored on the left and its fingertip stays at the pointer. Set `toolbar = true` to keep the menu at the bottom instead.
 
 The wheel cycles through hand styles and wraps at both ends. From the laser dot, the wheel returns to the first hand (down) or last hand (up). Select the laser again in the menu.
 
@@ -25,7 +25,7 @@ The overlay takes keyboard focus when active so its local shortcuts work. Click-
 Replace `OWNER` with the GitHub owner of this repository. Run the installer as your normal user; only the dependency installation needs `sudo`.
 
 ```sh
-sudo pacman -S --needed git base-devel rust gtk4 gtk4-layer-shell
+sudo pacman -S --needed git base-devel rust gtk4 gtk4-layer-shell gstreamer
 git clone https://github.com/OWNER/TinyHandLinux.git
 cd TinyHandLinux
 ./install.sh
@@ -51,7 +51,13 @@ hl.bind("SUPER + H", hl.dsp.exec_cmd("~/.local/bin/tinyhand service-toggle"))
 
 Run `hyprctl reload`. No autostart entry or manual Wayland environment import is needed. Remove the old TinyHand bind if it uses the same key. If the service fails to start, check `journalctl --user -u tinyhand.service -b`.
 
-For click sounds, install `pipewire-audio` for `pw-play` and use a running PipeWire audio session. TinyHand also works without audio.
+For tap sounds on a PipeWire system, use its PulseAudio-compatible service and install these packages:
+
+```sh
+sudo pacman -S --needed pipewire-pulse gst-plugins-good
+```
+
+TinyHand prepares the selected clip when the hand becomes visible, so it does not launch a player on each tap. A native PulseAudio session works too; keep it instead of installing `pipewire-pulse`. TinyHand also works without the audio plugin.
 
 ## Build and test without installing
 
@@ -64,7 +70,7 @@ From Hyprland, run `./target/release/tinyhand`. Press **Escape** to hide it, the
 
 ## User settings and shortcuts
 
-Edit `~/.config/tinyhandlinux-config.toml` (or `$XDG_CONFIG_HOME/tinyhandlinux-config.toml`). Only the keys you specify override the built-in defaults. The following example pins the toolbar, starts the hand on the left, and reverses the mouse wheel:
+Edit `~/.config/tinyhandlinux-config.toml` (or `$XDG_CONFIG_HOME/tinyhandlinux-config.toml`). The following example pins the toolbar, sets the default side to left, and reverses the mouse wheel:
 
 ```toml
 toolbar = true
@@ -89,7 +95,6 @@ arrow = "Shift"
 | `pointer_side` | `"right"` | `"right"` or `"left"`; does not change the laser dot |
 | `scroll_styles` | `"default"` | `"default"`: down goes to next and up to previous; `"invert"` reverses both; `"inactive"` disables cycling |
 | `hand_sound` | `true` | Play tap sounds with hand styles |
-| `laser_sound` | `false` | Play tap sounds with the laser dot |
 | `tap_sound` | `"thock"` | `thock`, `click`, `tock`, `clack`, `typewriter`, `snap`, `wood`, `pop`, `boop`, `blip`, `coin`, `pew`, `squeak`, `quack`, `chirp` |
 
 ### `[keys]`
@@ -109,7 +114,13 @@ Mouse button numbers `1`, `2` and `3` are left, middle and right. When the menu 
 
 Run `tinyhand --print-config` to print a starting configuration and `tinyhand --check-config` to validate your file.
 
-Changes apply when TinyHand restarts. If you prefer to keep every shortcut in one file, generate the Hyprland bindings from `[keys]` below instead of using the manual binding above. The generated toggle uses `service-toggle`; `clear` and `passthrough` work while TinyHand is running.
+### Saved choices
+
+Changes to the pointer style, tap sound, hand mute and pointer side are saved as soon as you make them. They survive exiting TinyHand and rebooting. Precedence is **saved choice → user configuration → built-in default**, independently for each setting. The file is `${XDG_STATE_HOME:-$HOME/.local/state}/tinyhandlinux/preferences.toml`; the main configuration is never rewritten.
+
+To fall back to the config for a particular setting, stop TinyHand and remove that line from the saved preferences. Remove the whole preferences file to reset all saved choices. The legacy `laser_sound` key is still accepted for compatibility but is ignored: the laser is always silent.
+
+Edits to the main config apply when TinyHand restarts. If you prefer to keep every shortcut in one file, generate the Hyprland bindings from `[keys]` below instead of using the manual binding above. The generated toggle uses `service-toggle`; `clear` and `passthrough` work while TinyHand is running.
 
 **`hyprland.lua`:**
 
@@ -135,7 +146,7 @@ Validate before regenerating bindings, then run `hyprctl reload`. The default ge
 
 ## Automation
 
-While the daemon or foreground app is running, use `tinyhand on`, `off`, `toggle`, `clear`, `passthrough`, `style <id>` or `sound on|off|toggle` from the same D-Bus session. Plain `toggle` hides the hand without stopping the process; `systemctl --user stop tinyhand.service` always stops the installed service. Existing launcher URLs can also be passed as arguments, for example `tinyhand 'tinyhand://style/laser'`. `tinyhand status` prints JSON including the active style, selected sound, pointer side, audio state and available styles. This state is also mirrored to `$XDG_RUNTIME_DIR/tinyhandlinux-state.json` and removed on normal exit. Menu choices apply for the current process; edit the configuration to set defaults for future starts.
+While the daemon or foreground app is running, use `tinyhand on`, `off`, `toggle`, `clear`, `passthrough`, `style <id>` or `sound on|off|toggle` from the same D-Bus session. Plain `toggle` hides the hand without stopping the process; `systemctl --user stop tinyhand.service` always stops the installed service. The `sound` command controls hand taps. Existing launcher URLs can also be passed as arguments, for example `tinyhand 'tinyhand://style/laser'`. `tinyhand status` prints JSON including the active style, selected sound, pointer side, audio state and available styles. This status file, separate from saved preferences, is mirrored to `$XDG_RUNTIME_DIR/tinyhandlinux-state.json` and removed on normal exit.
 
 Linux-specific limits: one compositor-selected output; no custom image importer, hand shadow settings, macOS menu bar/settings UI or automatic updater. Click-through uses the configurable toggle rather than the original hold-to-interact or double-Shift gestures. Wayland gives motion events to the underlying app in that mode, so the hand can't follow the cursor.
 

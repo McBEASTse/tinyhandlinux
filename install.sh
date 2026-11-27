@@ -6,8 +6,8 @@ die() { printf 'tinyhand: %s\n' "$*" >&2; exit 1; }
 cd "$(dirname "$0")"
 
 if ! command -v cargo >/dev/null || ! command -v pkg-config >/dev/null ||
-   ! pkg-config --exists 'gtk4 >= 4.14' 'gtk4-layer-shell-0 >= 1.3'; then
-    die 'On Arch, install dependencies: sudo pacman -S --needed base-devel rust gtk4 gtk4-layer-shell'
+   ! pkg-config --exists 'gtk4 >= 4.14' 'gtk4-layer-shell-0 >= 1.3' gstreamer-1.0; then
+    die 'On Arch, install dependencies: sudo pacman -S --needed base-devel rust gtk4 gtk4-layer-shell gstreamer'
 fi
 systemctl --user show-environment >/dev/null ||
     die 'No systemd user manager. Run this from your Hyprland session.'

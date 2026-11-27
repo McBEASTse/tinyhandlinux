@@ -14,7 +14,8 @@ pub struct Config {
     pub pointer_side: PointerSide,
     pub scroll_styles: ScrollStyles,
     pub hand_sound: bool,
-    pub laser_sound: bool,
+    #[serde(rename = "laser_sound", skip_serializing)]
+    _legacy_laser_sound: bool,
     pub tap_sound: String,
     pub keys: Keys,
 }
@@ -30,7 +31,7 @@ impl Default for Config {
             pointer_side: PointerSide::Right,
             scroll_styles: ScrollStyles::Default,
             hand_sound: true,
-            laser_sound: false,
+            _legacy_laser_sound: false,
             tap_sound: "thock".into(),
             keys: Keys::default(),
         }

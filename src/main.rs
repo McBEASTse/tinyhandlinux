@@ -2,6 +2,7 @@ mod config;
 mod control;
 mod hand;
 mod ink;
+mod preferences;
 mod sound;
 
 use std::cell::{Cell, RefCell};
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use config::{Config, PointerSide, ScrollStyles, Shortcut};
 use gtk::{cairo, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use preferences::Preferences;
 
 const TAP_DURATION: Duration = Duration::from_millis(150);
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -23,7 +25,7 @@ struct Pointer {
     fade: Duration,
     visual: RefCell<hand::Visual>,
     side: Cell<PointerSide>,
-    sounds: Cell<[bool; 2]>,
+    hand_sound: Cell<bool>,
     tap_sound: Cell<&'static str>,
     player: sound::Player,
     config: Config,
@@ -31,13 +33,7 @@ struct Pointer {
 
 impl Pointer {
     fn sound(&self) -> bool {
-        self.sounds.get()[usize::from(self.visual.borrow().id() == "laser")]
-    }
-
-    fn set_sound(&self, on: bool) {
-        let mut sounds = self.sounds.get();
-        sounds[usize::from(self.visual.borrow().id() == "laser")] = on;
-        self.sounds.set(sounds);
+        self.hand_sound.get() && self.visual.borrow().id() != "laser"
     }
 }
 
@@ -45,6 +41,7 @@ struct Overlay {
     window: gtk::Window,
     area: hand::Hand,
     pointer: Rc<Pointer>,
+    preferences: RefCell<Preferences>,
     toolbar: gtk::Box,
     menu_at: Rc<Cell<Option<(i32, i32)>>>,
     styles: gtk::DropDown,
@@ -67,20 +64,38 @@ impl Overlay {
                     self.set_passthrough(!self.pointer.passthrough.get());
                 }
             }
-            "sound on" => self.pointer.set_sound(true),
-            "sound off" => self.pointer.set_sound(false),
-            "sound toggle" => self.pointer.set_sound(!self.pointer.sound()),
+            "sound on" | "sound off" | "sound toggle" => {
+                let previous = self.pointer.hand_sound.get();
+                let on = match command {
+                    "sound on" => true,
+                    "sound off" => false,
+                    _ => !previous,
+                };
+                if on != previous {
+                    self.pointer.hand_sound.set(on);
+                    self.remember(|prefs| prefs.hand_sound = Some(on));
+                }
+            }
             _ => {
                 let id = command.strip_prefix("style ").ok_or("unknown action")?;
                 if self.pointer.visual.borrow().id() != id {
                     *self.pointer.visual.borrow_mut() = hand::Visual::load(id)?;
                     self.area.queue_draw();
+                    self.remember(|prefs| prefs.style = Some(id.to_owned()));
                 }
                 self.window.set_visible(true);
             }
         }
         self.refresh();
         Ok(())
+    }
+
+    fn remember(&self, update: impl FnOnce(&mut Preferences)) {
+        let mut preferences = self.preferences.borrow_mut();
+        update(&mut preferences);
+        if let Err(err) = preferences.save() {
+            eprintln!("tinyhand: cannot save preferences: {err}");
+        }
     }
 
     fn refresh(&self) {
@@ -94,6 +109,12 @@ impl Overlay {
         } else {
             "Unmute"
         });
+        self.mute.set_sensitive(id != "laser");
+        if self.pointer.sound() && self.window.is_visible() && !self.pointer.passthrough.get() {
+            self.pointer.player.prepare(self.pointer.tap_sound.get());
+        } else {
+            self.pointer.player.stop();
+        }
         self.side.set_label(match self.pointer.side.get() {
             PointerSide::Right => "From right",
             PointerSide::Left => "From left",
@@ -218,9 +239,6 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
             .borrow_mut()
             .begin((x, y), (area.height() as f32 * 0.0055).max(3.0), color);
         tapping.cursor.set(Some((x, y)));
-        if tapping.sound() {
-            tapping.player.play(tapping.tap_sound.get());
-        }
         if tapping.tap.replace(Some(Instant::now())).is_none() {
             let tapping = Rc::clone(&tapping);
             area.add_tick_callback(move |area, _| {
@@ -256,8 +274,13 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
     let drawing = Rc::clone(pointer);
     drag.connect_drag_end(move |drag, dx, dy| {
         update(drag, dx, dy);
-        if !drawing.ink.borrow_mut().finish() || drawing.fade.is_zero() {
-            return;
+        match drawing.ink.borrow_mut().finish() {
+            ink::Release::Tap if drawing.sound() && !drawing.passthrough.get() => {
+                drawing.player.play();
+                return;
+            }
+            ink::Release::Stroke if !drawing.fade.is_zero() => (),
+            _ => return,
         }
         let Some(area) = drag.widget() else { return };
         let area = area.downgrade();
@@ -293,7 +316,9 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
 }
 
 fn run(daemon: bool) -> Result {
-    let config = Config::load()?;
+    let mut config = Config::load()?;
+    let preferences = Preferences::load();
+    preferences.apply(&mut config);
     gdk::set_allowed_backends("wayland");
     gtk::init()?;
     if !gtk4_layer_shell::is_supported() {
@@ -335,7 +360,7 @@ fn run(daemon: bool) -> Result {
         visual: RefCell::new(hand::Visual::load(&config.style)?),
         side: Cell::new(config.pointer_side),
         fade: Duration::from_secs_f64(config.fade_seconds),
-        sounds: Cell::new([config.hand_sound, config.laser_sound]),
+        hand_sound: Cell::new(config.hand_sound),
         tap_sound: Cell::new(tap_sound),
         config,
         cursor: Cell::default(),
@@ -414,6 +439,7 @@ fn run(daemon: bool) -> Result {
         window,
         area,
         pointer,
+        preferences: RefCell::new(preferences),
         toolbar,
         menu_at,
         styles,
@@ -472,7 +498,7 @@ fn run(daemon: bool) -> Result {
             && let Some((id, _)) = sound::choices().nth(menu.selected() as usize)
         {
             overlay.pointer.tap_sound.set(id);
-            overlay.pointer.player.play(id);
+            overlay.remember(|prefs| prefs.tap_sound = Some(id.to_owned()));
             overlay.refresh();
         }
     });
@@ -484,6 +510,7 @@ fn run(daemon: bool) -> Result {
                 PointerSide::Left => PointerSide::Right,
             };
             overlay.pointer.side.set(side);
+            overlay.remember(|prefs| prefs.pointer_side = Some(side));
             overlay.area.queue_draw();
             overlay.refresh();
         }
@@ -532,6 +559,7 @@ fn run(daemon: bool) -> Result {
         if let Some(overlay) = weak.upgrade() {
             overlay.pointer.cursor.set(None);
             overlay.pointer.ink.borrow_mut().clear();
+            overlay.pointer.player.stop();
             overlay.set_passthrough(false);
         }
     });
