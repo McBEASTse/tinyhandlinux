@@ -2,17 +2,20 @@
 
 A toy hand on a stick that points at things on your screen. TinyHandLinux is a Rust fork of the original [TinyHand for macOS](https://github.com/nilbuild/tinyhand), now using GTK4 and Wayland layer-shell.
 
-| Default | Action |
-|---|---|
-| `Super+H` in the quick-start example | Start TinyHand and show the hand / stop TinyHand |
-| Left click | Tap without clicking the app behind; the sound plays on release |
-| Left drag | Draw silently; the hand holds its fully pressed pose until release, then eases back |
-| Right click | Open the menu next to the pointer, or close it |
-| Scroll down / up | Next / previous hand |
-| `Super` + drag | Draw an arrowhead at the end of the stroke |
-| `C` | Clear drawings while TinyHand is active |
-| `Escape` | Clear and hide the overlay |
-| `Ctrl+Alt+P` | Toggle click-through; drawings stay visible, the hand and toolbar hide |
+> [!IMPORTANT]
+> This is a totally generative AI created thing (AI-slop as you say). I just wanted to create a version for Hyprland running on Arch, with some changes and features I would prefer. All credits to the original creators.
+
+| Default                              | Action                                                                              |
+| ------------------------------------ | ----------------------------------------------------------------------------------- |
+| `Super+H` in the quick-start example | Start TinyHand and show the hand / stop TinyHand                                    |
+| Left click                           | Tap without clicking the app behind; the sound plays on release                     |
+| Left drag                            | Draw silently; the hand holds its fully pressed pose until release, then eases back |
+| Right click                          | Open the menu next to the pointer, or close it                                      |
+| Scroll down / up                     | Next / previous hand                                                                |
+| `Super` + drag                       | Draw an arrowhead at the end of the stroke                                          |
+| `C`                                  | Clear drawings while TinyHand is active                                             |
+| `Escape`                             | Clear and hide the overlay                                                          |
+| `Ctrl+Alt+P`                         | Toggle click-through; drawings stay visible, the hand and toolbar hide              |
 
 The menu is hidden by default. Right-click to open it, then right-click again or choose **Hide** to close just the menu. It offers all 36 original hands, the laser dot, all 15 original tap sounds, mute, pointer side, clear and exit. Hands and the laser share the selected sound and mute setting. Sound plays on release after a tap, not while drawing or when choosing a sound. A new tap interrupts the previous sound and restarts it. Choose **From right** or **From left** to switch sides; the hand is mirrored on the left and its fingertip stays at the pointer. Set `toolbar = true` to keep the menu at the bottom instead.
 
@@ -89,30 +92,30 @@ clear = "Ctrl+Alt+X"
 
 ### Appearance and sound
 
-| Setting | Default | Accepted values |
-|---|---|---|
-| `style` | `"lavender"` | A style ID from `tinyhandlinux list-styles`, including `"laser"` |
-| `pointer_size` | `0.13` | Fraction of screen height, from `0.08` to `0.20` |
-| `ink_color` | `"match"` | Match the pointer, or set a color such as `"#FFCC00"`; existing CSS color values still work |
-| `fade_seconds` | `3.0` | Fade delay, from `0` to `300` seconds; `0` keeps drawings until clear or exit |
-| `toolbar` | `false` | `true` pins the menu at the bottom; `false` lets you open it at the pointer |
-| `pointer_side` | `"right"` | `"right"` or `"left"`; does not change the laser dot |
-| `scroll_styles` | `"default"` | `"default"`: down goes to next and up to previous; `"invert"` reverses both; `"inactive"` disables cycling |
-| `hand_sound` | `true` | Play tap sounds with hands and the laser |
-| `tap_sound` | `"thock"` | `thock`, `click`, `tock`, `clack`, `typewriter`, `snap`, `wood`, `pop`, `boop`, `blip`, `coin`, `pew`, `squeak`, `quack`, `chirp` |
+| Setting         | Default      | Accepted values                                                                                                                   |
+| --------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `style`         | `"lavender"` | A style ID from `tinyhandlinux list-styles`, including `"laser"`                                                                  |
+| `pointer_size`  | `0.13`       | Fraction of screen height, from `0.08` to `0.20`                                                                                  |
+| `ink_color`     | `"match"`    | Match the pointer, or set a color such as `"#FFCC00"`; existing CSS color values still work                                       |
+| `fade_seconds`  | `3.0`        | Fade delay, from `0` to `300` seconds; `0` keeps drawings until clear or exit                                                     |
+| `toolbar`       | `false`      | `true` pins the menu at the bottom; `false` lets you open it at the pointer                                                       |
+| `pointer_side`  | `"right"`    | `"right"` or `"left"`; does not change the laser dot                                                                              |
+| `scroll_styles` | `"default"`  | `"default"`: down goes to next and up to previous; `"invert"` reverses both; `"inactive"` disables cycling                        |
+| `hand_sound`    | `true`       | Play tap sounds with hands and the laser                                                                                          |
+| `tap_sound`     | `"thock"`    | `thock`, `click`, `tock`, `clack`, `typewriter`, `snap`, `wood`, `pop`, `boop`, `blip`, `coin`, `pew`, `squeak`, `quack`, `chirp` |
 
 ### `[keys]`
 
-| Setting | Default | Action |
-|---|---|---|
-| `toggle` | `"Ctrl+Alt+H"` | Start or stop TinyHand with a generated Hyprland binding |
-| `clear` | `"c"` | Clear drawings. The default is local; a shortcut with a modifier can also be generated as a Hyprland binding |
-| `exit` | `"Escape"` | Clear and hide the overlay |
-| `arrow` | `"Super"` | One modifier (`Shift`, `Ctrl`, `Alt`, or `Super`) for arrowheads |
-| `passthrough` | `"Ctrl+Alt+P"` | Toggle click-through with a generated Hyprland binding |
-| `pointer_button` | `1` | GTK mouse button for tapping and drawing, `1`–`32` |
-| `menu_button` | `3`, or `2` if `pointer_button` is `3` | GTK mouse button for opening and closing the floating menu; `0` disables it |
-| `menu` | `""` | Optional local shortcut for the floating menu, for example `"F2"` |
+| Setting          | Default                                | Action                                                                                                       |
+| ---------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `toggle`         | `"Ctrl+Alt+H"`                         | Start or stop TinyHand with a generated Hyprland binding                                                     |
+| `clear`          | `"c"`                                  | Clear drawings. The default is local; a shortcut with a modifier can also be generated as a Hyprland binding |
+| `exit`           | `"Escape"`                             | Clear and hide the overlay                                                                                   |
+| `arrow`          | `"Super"`                              | One modifier (`Shift`, `Ctrl`, `Alt`, or `Super`) for arrowheads                                             |
+| `passthrough`    | `"Ctrl+Alt+P"`                         | Toggle click-through with a generated Hyprland binding                                                       |
+| `pointer_button` | `1`                                    | GTK mouse button for tapping and drawing, `1`–`32`                                                           |
+| `menu_button`    | `3`, or `2` if `pointer_button` is `3` | GTK mouse button for opening and closing the floating menu; `0` disables it                                  |
+| `menu`           | `""`                                   | Optional local shortcut for the floating menu, for example `"F2"`                                            |
 
 Mouse button numbers `1`, `2` and `3` are left, middle and right. When the menu is not pinned, its mouse button cannot be the same as the drawing button. Omitting `menu_button` chooses an unused right or middle button automatically. If you copied the explicit value from `--print-config`, remove or change it when rebinding the drawing button to the same button. Set a keyboard shortcut to `""` to disable it.
 
