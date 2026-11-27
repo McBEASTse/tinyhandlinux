@@ -1,56 +1,140 @@
+mod config;
+mod control;
 mod hand;
+mod ink;
+mod sound;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::{gdk, glib, prelude::*};
+use config::{Config, Shortcut};
+use gtk::{cairo, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 const TAP_DURATION: Duration = Duration::from_millis(150);
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Default)]
 struct Pointer {
     cursor: Cell<Option<(f64, f64)>>,
     tap: Cell<Option<Instant>>,
+    ink: RefCell<ink::Ink>,
+    passthrough: Cell<bool>,
+    fade: Duration,
+    visual: RefCell<hand::Visual>,
+    sounds: Cell<[bool; 2]>,
+    player: sound::Player,
+    config: Config,
 }
 
-fn run(daemon: bool) -> Result<(), Box<dyn std::error::Error>> {
-    gdk::set_allowed_backends("wayland");
-    gtk::init()?;
-    if !gtk4_layer_shell::is_supported() {
-        return Err("the Wayland compositor does not support wlr-layer-shell".into());
-    }
-    let display = gdk::Display::default().ok_or("no Wayland display")?;
-    let css = gtk::CssProvider::new();
-    css.load_from_data("window.tinyhand { background: transparent; box-shadow: none; }");
-    gtk::style_context_add_provider_for_display(
-        &display,
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
-
-    let window = gtk::Window::builder().decorated(false).build();
-    window.add_css_class("tinyhand");
-    window.init_layer_shell();
-    window.set_namespace(Some("tinyhand"));
-    window.set_layer(Layer::Overlay);
-    window.set_keyboard_mode(KeyboardMode::None);
-    window.set_exclusive_zone(-1);
-    window.set_respect_close(true);
-    // shortcut: one overlay on the compositor's chosen output, create one per output for multi-monitor.
-    for edge in [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left] {
-        window.set_anchor(edge, true);
+impl Pointer {
+    fn sound(&self) -> bool {
+        self.sounds.get()[usize::from(self.visual.borrow().id() == "laser")]
     }
 
-    let pointer = Rc::new(Pointer::default());
-    let area = hand::Hand::new(Rc::clone(&pointer))?;
-    area.set_cursor_from_name(Some("none"));
-    window.set_child(Some(&area));
+    fn set_sound(&self, on: bool) {
+        let mut sounds = self.sounds.get();
+        sounds[usize::from(self.visual.borrow().id() == "laser")] = on;
+        self.sounds.set(sounds);
+    }
+}
 
+struct Overlay {
+    window: gtk::Window,
+    area: hand::Hand,
+    pointer: Rc<Pointer>,
+    toolbar: gtk::Box,
+    styles: gtk::DropDown,
+    mute: gtk::Button,
+}
+
+impl Overlay {
+    fn activate(&self, command: &str) -> Result {
+        match command {
+            "on" => self.window.set_visible(true),
+            "off" => self.window.set_visible(false),
+            "toggle" => self.window.set_visible(!self.window.is_visible()),
+            "clear" => {
+                self.pointer.ink.borrow_mut().clear();
+                self.area.queue_draw();
+            }
+            "passthrough" => {
+                if self.window.is_visible() {
+                    self.set_passthrough(!self.pointer.passthrough.get());
+                }
+            }
+            "sound on" => self.pointer.set_sound(true),
+            "sound off" => self.pointer.set_sound(false),
+            "sound toggle" => self.pointer.set_sound(!self.pointer.sound()),
+            _ => {
+                let id = command.strip_prefix("style ").ok_or("unknown action")?;
+                if self.pointer.visual.borrow().id() != id {
+                    *self.pointer.visual.borrow_mut() = hand::Visual::load(id)?;
+                    self.area.queue_draw();
+                }
+                self.window.set_visible(true);
+            }
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    fn refresh(&self) {
+        let id = self.pointer.visual.borrow().id();
+        let selected = hand::style_ids().position(|s| s == id).unwrap() as u32;
+        if self.styles.selected() != selected {
+            self.styles.set_selected(selected);
+        }
+        self.mute.set_label(if self.pointer.sound() {
+            "Mute"
+        } else {
+            "Unmute"
+        });
+        let styles: Vec<_> = hand::style_ids().zip(hand::titles()).map(|(id, title)| {
+            serde_json::json!({"id": id, "name": title, "type": if id == "laser" { "laser" } else { "hand" }})
+        }).collect();
+        let state = serde_json::json!({
+            "pid": std::process::id(),
+            "active": self.window.is_visible(),
+            "style": id,
+            "soundOn": self.pointer.sound(),
+            "passthrough": self.pointer.passthrough.get(),
+            "styles": styles,
+        });
+        if let Err(err) =
+            glib::file_set_contents(control::state_path(), state.to_string().as_bytes())
+        {
+            eprintln!("tinyhand: cannot write state: {err}");
+        }
+    }
+
+    fn set_passthrough(&self, on: bool) {
+        self.pointer.passthrough.set(on);
+        self.window.set_keyboard_mode(if on {
+            KeyboardMode::None
+        } else {
+            KeyboardMode::Exclusive
+        });
+        if let Some(surface) = self.window.surface() {
+            let empty = cairo::Region::create();
+            surface.set_input_region(on.then_some(&empty));
+        }
+        self.toolbar.set_visible(self.pointer.config.toolbar && !on);
+        if on {
+            self.pointer.cursor.set(None);
+            self.pointer.ink.borrow_mut().cancel();
+            self.area.queue_draw();
+        }
+    }
+}
+
+fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
     let motion = gtk::EventControllerMotion::new();
-    let moving = Rc::clone(&pointer);
+    let moving = Rc::clone(pointer);
     let track = move |motion: &gtk::EventControllerMotion, x, y| {
+        if moving.passthrough.get() {
+            return;
+        }
         let position = Some((x, y));
         if moving.cursor.replace(position) != position
             && let Some(area) = motion.widget()
@@ -60,7 +144,7 @@ fn run(daemon: bool) -> Result<(), Box<dyn std::error::Error>> {
     };
     motion.connect_enter(track.clone());
     motion.connect_motion(track);
-    let leaving = Rc::clone(&pointer);
+    let leaving = Rc::clone(pointer);
     motion.connect_leave(move |motion| {
         leaving.cursor.set(None);
         if let Some(area) = motion.widget() {
@@ -69,13 +153,28 @@ fn run(daemon: bool) -> Result<(), Box<dyn std::error::Error>> {
     });
     area.add_controller(motion);
 
-    let click = gtk::GestureClick::new();
-    let tapping = Rc::clone(&pointer);
-    click.connect_pressed(move |click, _, x, y| {
-        let Some(area) = click.widget() else {
+    let drag = gtk::GestureDrag::new();
+    drag.set_button(pointer.config.keys.pointer_button);
+    let tapping = Rc::clone(pointer);
+    drag.connect_drag_begin(move |drag, x, y| {
+        let Some(area) = drag.widget() else { return };
+        if tapping.passthrough.get() {
             return;
+        }
+        let color = if tapping.config.ink_color == "match" {
+            tapping.visual.borrow().color()
+        } else {
+            &tapping.config.ink_color
         };
+        let color = gdk::RGBA::parse(color).unwrap_or(gdk::RGBA::WHITE);
+        tapping
+            .ink
+            .borrow_mut()
+            .begin((x, y), (area.height() as f32 * 0.0055).max(3.0), color);
         tapping.cursor.set(Some((x, y)));
+        if tapping.sound() {
+            tapping.player.play(&tapping.config.tap_sound);
+        }
         if tapping.tap.replace(Some(Instant::now())).is_none() {
             let tapping = Rc::clone(&tapping);
             area.add_tick_callback(move |area, _| {
@@ -94,23 +193,202 @@ fn run(daemon: bool) -> Result<(), Box<dyn std::error::Error>> {
         }
         area.queue_draw();
     });
-    area.add_controller(click);
+    let drawing = Rc::clone(pointer);
+    let arrow = config::modifier(&drawing.config.keys.arrow);
+    let update = move |drag: &gtk::GestureDrag, dx, dy| {
+        let (Some((x, y)), Some(area)) = (drag.start_point(), drag.widget()) else {
+            return;
+        };
+        let arrow = arrow.is_some_and(|mask| drag.current_event_state().contains(mask));
+        let at = (x + dx, y + dy);
+        if drawing.ink.borrow_mut().extend(at, arrow) {
+            drawing.cursor.set(Some(at));
+            area.queue_draw();
+        }
+    };
+    drag.connect_drag_update(update.clone());
+    let drawing = Rc::clone(pointer);
+    drag.connect_drag_end(move |drag, dx, dy| {
+        update(drag, dx, dy);
+        if !drawing.ink.borrow_mut().finish() || drawing.fade.is_zero() {
+            return;
+        }
+        let Some(area) = drag.widget() else { return };
+        let area = area.downgrade();
+        let drawing = Rc::clone(&drawing);
+        glib::timeout_add_local_once(drawing.fade + Duration::from_millis(1), move || {
+            let Some(area) = area.upgrade() else { return };
+            let start = {
+                let mut ink = drawing.ink.borrow_mut();
+                !ink.fading && ink.tick(drawing.fade)
+            };
+            if !start {
+                area.queue_draw();
+                return;
+            }
+            area.add_tick_callback(move |area, _| {
+                area.queue_draw();
+                if drawing.ink.borrow_mut().tick(drawing.fade) {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+        });
+    });
+    let drawing = Rc::clone(pointer);
+    drag.connect_cancel(move |drag, _| {
+        drawing.ink.borrow_mut().cancel();
+        if let Some(area) = drag.widget() {
+            area.queue_draw();
+        }
+    });
+    area.add_controller(drag);
+}
+
+fn run(daemon: bool) -> Result {
+    let config = Config::load()?;
+    let app = control::register(false)?;
+    if app.is_remote() || app.dbus_connection().is_none() {
+        return Err("TinyHand needs a user D-Bus session and only one instance can run".into());
+    }
+    gdk::set_allowed_backends("wayland");
+    gtk::init()?;
+    if !gtk4_layer_shell::is_supported() {
+        return Err("the Wayland compositor does not support wlr-layer-shell".into());
+    }
+    let display = gdk::Display::default().ok_or("no Wayland display")?;
+    let css = gtk::CssProvider::new();
+    css.load_from_string(
+        "window.tinyhand { background: transparent; box-shadow: none; }
+        .tinyhand-toolbar { background: @theme_bg_color; padding: 6px; border-radius: 10px; }",
+    );
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &css,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
+    let window = gtk::Window::builder().decorated(false).build();
+    window.add_css_class("tinyhand");
+    window.init_layer_shell();
+    window.set_namespace(Some("tinyhand"));
+    window.set_layer(Layer::Overlay);
+    window.set_keyboard_mode(KeyboardMode::Exclusive);
+    window.set_exclusive_zone(-1);
+    window.set_respect_close(true);
+    // shortcut: one overlay on the compositor's chosen output, create one per output for multi-monitor.
+    for edge in [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left] {
+        window.set_anchor(edge, true);
+    }
+
+    let exit = Shortcut::parse(&config.keys.exit)?;
+    let clear = Shortcut::parse(&config.keys.clear)?;
+    let pointer = Rc::new(Pointer {
+        visual: RefCell::new(hand::Visual::load(&config.style)?),
+        fade: Duration::from_secs_f64(config.fade_seconds),
+        sounds: Cell::new([config.hand_sound, config.laser_sound]),
+        config,
+        cursor: Cell::default(),
+        tap: Cell::default(),
+        ink: RefCell::default(),
+        passthrough: Cell::default(),
+        player: sound::Player::default(),
+    });
+    let area = hand::Hand::new(Rc::clone(&pointer));
+    area.set_cursor_from_name(Some("none"));
+    connect_pointer(&area, &pointer);
+
+    let layer = gtk::Overlay::new();
+    layer.set_child(Some(&area));
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    toolbar.add_css_class("tinyhand-toolbar");
+    toolbar.set_halign(gtk::Align::Center);
+    toolbar.set_valign(gtk::Align::End);
+    toolbar.set_margin_bottom(18);
+    toolbar.set_visible(pointer.config.toolbar);
+    let names: Vec<_> = hand::titles().collect();
+    let styles = gtk::DropDown::from_strings(&names);
+    styles.set_tooltip_text(Some("Pointer style"));
+    let mute = gtk::Button::new();
+    let clear_button = gtk::Button::with_label("Clear");
+    let close_button = gtk::Button::with_label("Exit");
+    toolbar.append(&styles);
+    toolbar.append(&mute);
+    toolbar.append(&clear_button);
+    toolbar.append(&close_button);
+    layer.add_overlay(&toolbar);
+    window.set_child(Some(&layer));
+    let overlay = Rc::new(Overlay {
+        window,
+        area,
+        pointer,
+        toolbar,
+        styles,
+        mute,
+    });
+
+    let weak = Rc::downgrade(&overlay);
+    overlay.styles.connect_selected_notify(move |menu| {
+        if let Some(overlay) = weak.upgrade()
+            && let Some(id) = hand::style_ids().nth(menu.selected() as usize)
+            && overlay.pointer.visual.borrow().id() != id
+        {
+            let _ = overlay.activate(&format!("style {id}"));
+        }
+    });
+    for (button, command) in [
+        (&overlay.mute, "sound toggle"),
+        (&clear_button, "clear"),
+        (&close_button, "off"),
+    ] {
+        let weak = Rc::downgrade(&overlay);
+        button.connect_clicked(move |_| {
+            if let Some(overlay) = weak.upgrade() {
+                let _ = overlay.activate(command);
+            }
+        });
+    }
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(&overlay);
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        if let Some(overlay) = weak.upgrade() {
+            for (shortcut, command) in [(exit, "off"), (clear, "clear")] {
+                if shortcut.is_some_and(|s| s.matches(key, modifiers)) {
+                    let _ = overlay.activate(command);
+                    return glib::Propagation::Stop;
+                }
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    overlay.window.add_controller(keys);
 
     let loop_ = glib::MainLoop::new(None, false);
-    window.connect_unmap(move |_| pointer.cursor.set(None));
+    let weak = Rc::downgrade(&overlay);
+    overlay.window.connect_unmap(move |_| {
+        if let Some(overlay) = weak.upgrade() {
+            overlay.pointer.cursor.set(None);
+            overlay.pointer.ink.borrow_mut().clear();
+            overlay.set_passthrough(false);
+        }
+    });
+    let weak = Rc::downgrade(&overlay);
     let closing = loop_.clone();
-    window.connect_close_request(move |window| {
+    overlay.window.connect_close_request(move |_| {
         if daemon {
-            window.set_visible(false);
+            if let Some(overlay) = weak.upgrade() {
+                let _ = overlay.activate("off");
+            }
         } else {
             closing.quit();
         }
         glib::Propagation::Stop
     });
-
-    let toggle = window.clone();
+    let toggle = Rc::clone(&overlay);
     glib_unix::unix_signal_add_local(libc::SIGUSR1, move || {
-        toggle.set_visible(!toggle.is_visible());
+        let _ = toggle.activate("toggle");
         glib::ControlFlow::Continue
     });
     for signal in [libc::SIGINT, libc::SIGTERM] {
@@ -120,35 +398,81 @@ fn run(daemon: bool) -> Result<(), Box<dyn std::error::Error>> {
             glib::ControlFlow::Break
         });
     }
-    window.set_visible(!daemon);
+    let action = gio::SimpleAction::new("command", Some(glib::VariantTy::STRING));
+    let dispatch = Rc::clone(&overlay);
+    action.connect_activate(move |_, value| {
+        if let Some(command) = value.and_then(glib::Variant::str)
+            && control::valid(command)
+            && let Err(err) = dispatch.activate(command)
+        {
+            eprintln!("tinyhand: {err}");
+        }
+    });
+    app.add_action(&action);
+    overlay.activate(if daemon { "off" } else { "on" })?;
     loop_.run();
-    window.destroy();
+    overlay.window.destroy();
+    let _ = std::fs::remove_file(control::state_path());
     Ok(())
 }
 
-fn main() -> std::process::ExitCode {
-    use std::process::ExitCode;
-
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let daemon = match args.as_slice() {
-        [] => false,
-        [arg] if arg == "--daemon" => true,
-        [arg] if arg == "--help" || arg == "-h" => {
+fn entry() -> Result {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => run(false),
+        [arg] if arg == "--daemon" => run(true),
+        [arg] if arg == "--print-config" => {
+            print!("{}", toml::to_string_pretty(&Config::default())?);
+            Ok(())
+        }
+        [arg] if arg == "--check-config" => {
+            Config::load()?;
+            println!("TinyHand configuration is valid.");
+            Ok(())
+        }
+        [arg, format] if arg == "--bindings" && matches!(format.as_str(), "conf" | "lua") => {
+            print!("{}", Config::load()?.bindings(format == "lua")?);
+            Ok(())
+        }
+        [arg] if arg == "status" => {
+            let _app = control::register(true)?;
+            println!("{}", std::fs::read_to_string(control::state_path())?);
+            Ok(())
+        }
+        [arg] if arg == "list-styles" => {
+            for (id, title) in hand::style_ids().zip(hand::titles()) {
+                println!("{id}\t{title}");
+            }
+            Ok(())
+        }
+        [arg] if matches!(arg.as_str(), "--help" | "-h") => {
             println!(
-                "Usage: tinyhand [--daemon]\nStarts visible unless --daemon is passed. Send SIGUSR1 to toggle."
+                "Usage: tinyhand [--daemon | --print-config | --check-config | --bindings conf|lua]
+       tinyhand on|off|toggle|clear|passthrough|status|list-styles
+       tinyhand style <id> | sound on|off|toggle | tinyhand://<action>"
             );
-            return ExitCode::SUCCESS;
+            Ok(())
+        }
+        [uri] if uri.starts_with("tinyhand://") => {
+            let command = control::uri_command(uri).ok_or("unknown TinyHand link")?;
+            control::send(&command)
         }
         _ => {
-            eprintln!("Usage: tinyhand [--daemon]");
-            return ExitCode::FAILURE;
+            let command = args.join(" ");
+            if !control::valid(&command) {
+                return Err("unknown command (see tinyhand --help)".into());
+            }
+            control::send(&command)
         }
-    };
-    match run(daemon) {
-        Ok(()) => ExitCode::SUCCESS,
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    match entry() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("tinyhand: {err}");
-            ExitCode::FAILURE
+            std::process::ExitCode::FAILURE
         }
     }
 }

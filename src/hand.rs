@@ -5,14 +5,50 @@ use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::ObjectSubclas
 
 use crate::{Pointer, TAP_DURATION};
 
-// shortcut: landmarks and crop origins are in the original PNG coordinates; add per-style metadata for more hands.
-const TIP_X: f64 = 475.0;
-const TIP_Y: f64 = 119.0;
-const WRIST: f64 = 685.0;
-const ROD_X: f64 = 526.0;
-const HAND_LEFT: f64 = 336.0;
-const HAND_TOP: f64 = 112.0;
-const ROD_LEFT: f64 = 444.0;
+struct Style {
+    id: &'static str,
+    title: &'static str,
+    color: &'static str,
+    left: f64,
+    top: f64,
+    wrist: f64,
+    rod_left: f64,
+    tip_x: f64,
+    tip_y: f64,
+    rod_x: f64,
+    hand: &'static [u8],
+    rod: &'static [u8],
+}
+
+macro_rules! style {
+    ($id:literal, $title:expr, $color:expr, $left:expr, $top:expr, $wrist:expr, $rod_left:expr,
+     $tip_x:expr, $tip_y:expr, $rod_x:expr) => {
+        Style {
+            id: $id,
+            title: $title,
+            color: $color,
+            left: $left,
+            top: $top,
+            wrist: $wrist,
+            rod_left: $rod_left,
+            tip_x: $tip_x,
+            tip_y: $tip_y,
+            rod_x: $rod_x,
+            hand: include_bytes!(concat!($id, "_hand.png")),
+            rod: include_bytes!(concat!($id, "_rod.png")),
+        }
+    };
+}
+
+static STYLES: &[Style] = include!("../assets/styles/catalog.in");
+
+pub fn style_ids() -> impl Iterator<Item = &'static str> {
+    STYLES.iter().map(|style| style.id).chain(["laser"])
+}
+
+pub fn titles() -> impl Iterator<Item = &'static str> {
+    STYLES.iter().map(|style| style.title).chain(["Laser dot"])
+}
 
 glib::wrapper! {
     pub struct Hand(ObjectSubclass<imp::Hand>)
@@ -21,11 +57,10 @@ glib::wrapper! {
 }
 
 impl Hand {
-    pub(super) fn new(pointer: Rc<Pointer>) -> Result<Self, glib::Error> {
-        let sprites = Sprites::load()?;
+    pub(super) fn new(pointer: Rc<Pointer>) -> Self {
         let widget: Self = glib::Object::new();
-        assert!(widget.imp().state.set((sprites, pointer)).is_ok());
-        Ok(widget)
+        assert!(widget.imp().state.set(pointer).is_ok());
+        widget
     }
 }
 
@@ -36,11 +71,11 @@ mod imp {
         subclass::prelude::*,
     };
 
-    use super::{OnceCell, Pointer, Rc, Sprites, TAP_DURATION};
+    use super::{OnceCell, Pointer, Rc, TAP_DURATION};
 
     #[derive(Default)]
     pub struct Hand {
-        pub(super) state: OnceCell<(Sprites, Rc<Pointer>)>,
+        pub(super) state: OnceCell<Rc<Pointer>>,
     }
 
     #[glib::object_subclass]
@@ -54,9 +89,10 @@ mod imp {
 
     impl WidgetImpl for Hand {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            let Some((sprites, pointer)) = self.state.get() else {
+            let Some(pointer) = self.state.get() else {
                 return;
             };
+            pointer.ink.borrow().snapshot(snapshot, pointer.fade);
             let Some(cursor) = pointer.cursor.get() else {
                 // Wayland needs an initial buffer before it can deliver pointer events.
                 snapshot.append_node(gsk::ColorNode::new(
@@ -69,27 +105,30 @@ mod imp {
                 1.0 - (start.elapsed().as_secs_f64() / TAP_DURATION.as_secs_f64()).min(1.0)
             });
             let widget = self.obj();
-            for node in sprites.nodes(widget.width(), widget.height(), cursor, press) {
-                snapshot.append_node(node);
-            }
+            pointer.visual.borrow().snapshot(
+                snapshot,
+                widget.width(),
+                widget.height(),
+                cursor,
+                press,
+                pointer.config.pointer_size,
+            );
         }
     }
 }
 
 struct Sprites {
+    style: &'static Style,
     hand: gdk::Texture,
     rod: gdk::Texture,
 }
 
 impl Sprites {
-    fn load() -> Result<Self, glib::Error> {
+    fn load(style: &'static Style) -> Result<Self, glib::Error> {
         Ok(Self {
-            hand: gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
-                "../assets/lavender_hand.png"
-            )))?,
-            rod: gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
-                "../assets/lavender_rod.png"
-            )))?,
+            style,
+            hand: gdk::Texture::from_bytes(&glib::Bytes::from_static(style.hand))?,
+            rod: gdk::Texture::from_bytes(&glib::Bytes::from_static(style.rod))?,
         })
     }
 
@@ -99,15 +138,17 @@ impl Sprites {
         height: i32,
         cursor: (f64, f64),
         press: f64,
+        size: f64,
     ) -> [gsk::TransformNode; 2] {
-        let pose = pose(f64::from(width), f64::from(height), cursor, press);
+        let style = self.style;
+        let pose = style.pose(f64::from(width), f64::from(height), cursor, press, size);
         let transform = gsk::Transform::new()
             .translate(&graphene::Point::new(cursor.0 as f32, cursor.1 as f32))
             .rotate(pose.angle.to_degrees() as f32);
         let node = |texture: &gdk::Texture, left, top, height: f64| {
             let bounds = graphene::Rect::new(
-                ((left - TIP_X) * pose.scale) as f32,
-                ((top - TIP_Y) * pose.scale) as f32,
+                ((left - style.tip_x) * pose.scale) as f32,
+                ((top - style.tip_y) * pose.scale) as f32,
                 (f64::from(texture.width()) * pose.scale) as f32,
                 height as f32,
             );
@@ -117,12 +158,68 @@ impl Sprites {
         [
             node(
                 &self.hand,
-                HAND_LEFT,
-                HAND_TOP,
+                style.left,
+                style.top,
                 f64::from(self.hand.height()) * pose.scale,
             ),
-            node(&self.rod, ROD_LEFT, WRIST, pose.rod_len),
+            node(&self.rod, style.rod_left, style.wrist, pose.rod_len),
         ]
+    }
+}
+
+pub struct Visual(Option<Sprites>);
+
+impl Visual {
+    pub fn load(id: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        if id == "laser" {
+            return Ok(Self(None));
+        }
+        let style = STYLES
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or("unknown hand style")?;
+        Ok(Self(Some(Sprites::load(style)?)))
+    }
+
+    pub fn id(&self) -> &'static str {
+        self.0.as_ref().map_or("laser", |s| s.style.id)
+    }
+
+    pub fn color(&self) -> &'static str {
+        self.0.as_ref().map_or("#FF3B30", |s| s.style.color)
+    }
+
+    fn snapshot(
+        &self,
+        snapshot: &gtk::Snapshot,
+        width: i32,
+        height: i32,
+        cursor: (f64, f64),
+        press: f64,
+        size: f64,
+    ) {
+        if let Some(sprites) = &self.0 {
+            for node in sprites.nodes(width, height, cursor, press, size) {
+                snapshot.append_node(node);
+            }
+        } else {
+            let r = (f64::from(height) * 0.0038 * size / 0.13).max(4.0) as f32
+                * (1.0 + 0.2 * press as f32);
+            let center = graphene::Point::new(cursor.0 as f32, cursor.1 as f32);
+            snapshot.append_radial_gradient(
+                &graphene::Rect::new(center.x() - 3.0 * r, center.y() - 3.0 * r, 6.0 * r, 6.0 * r),
+                &center,
+                3.0 * r,
+                3.0 * r,
+                0.0,
+                1.0,
+                &[
+                    gsk::ColorStop::new(0.0, gdk::RGBA::new(1.0, 0.86, 0.82, 1.0)),
+                    gsk::ColorStop::new(0.33, gdk::RGBA::new(1.0, 0.23, 0.19, 0.96)),
+                    gsk::ColorStop::new(1.0, gdk::RGBA::new(1.0, 0.23, 0.19, 0.0)),
+                ],
+            );
+        }
     }
 }
 
@@ -132,18 +229,21 @@ struct Pose {
     angle: f64,
 }
 
-fn pose(width: f64, height: f64, (x, y): (f64, f64), press: f64) -> Pose {
-    let grip_x = (x + 0.30 * width).clamp(0.15 * width, 1.05 * width);
-    let (dx, dy) = (grip_x - x, 1.12 * height - y);
-    let scale = 0.13 * height * (1.0 - 0.06 * press) / (WRIST - TIP_Y);
-    let offset = (ROD_X - TIP_X) * scale;
-    let reach = (dx * dx + dy * dy - offset * offset).max(0.0).sqrt();
-    let rod_len = (reach - (WRIST - TIP_Y) * scale).max(0.05 * height);
-    let angle = dy.atan2(dx) - ((WRIST - TIP_Y) * scale + rod_len).atan2(offset);
-    Pose {
-        scale,
-        rod_len,
-        angle,
+impl Style {
+    fn pose(&self, width: f64, height: f64, (x, y): (f64, f64), press: f64, size: f64) -> Pose {
+        let grip_x = (x + 0.30 * width).clamp(0.15 * width, 1.05 * width);
+        let (dx, dy) = (grip_x - x, 1.12 * height - y);
+        let hand_height = self.wrist - self.tip_y;
+        let scale = size * height * (1.0 - 0.06 * press) / hand_height;
+        let offset = (self.rod_x - self.tip_x) * scale;
+        let reach = (dx * dx + dy * dy - offset * offset).max(0.0).sqrt();
+        let rod_len = (reach - hand_height * scale).max(0.05 * height);
+        let angle = dy.atan2(dx) - (hand_height * scale + rod_len).atan2(offset);
+        Pose {
+            scale,
+            rod_len,
+            angle,
+        }
     }
 }
 
@@ -153,12 +253,29 @@ mod tests {
     use gtk::cairo::{Context, Format, ImageSurface};
 
     #[test]
+    fn every_bundled_style_has_valid_crops() {
+        for style in STYLES {
+            let sprites = Sprites::load(style).unwrap_or_else(|err| panic!("{}: {err}", style.id));
+            assert_eq!(style.top + f64::from(sprites.hand.height()), style.wrist);
+            assert!(
+                (style.left..style.left + f64::from(sprites.hand.width())).contains(&style.tip_x)
+            );
+            assert!(
+                (style.rod_left..style.rod_left + f64::from(sprites.rod.width()))
+                    .contains(&style.rod_x)
+            );
+            assert!(style.tip_y < style.wrist);
+        }
+    }
+
+    #[test]
     fn hand_points_at_cursor_across_screen() {
+        let style = &STYLES[0];
         for cursor in [(0.0, 0.0), (960.0, 540.0), (1920.0, 1080.0)] {
-            let pose = pose(1920.0, 1080.0, cursor, 0.0);
+            let pose = style.pose(1920.0, 1080.0, cursor, 0.0, 0.13);
             let (sin, cos) = pose.angle.sin_cos();
-            let along = (WRIST - TIP_Y) * pose.scale + pose.rod_len;
-            let offset = (ROD_X - TIP_X) * pose.scale;
+            let along = (style.wrist - style.tip_y) * pose.scale + pose.rod_len;
+            let offset = (style.rod_x - style.tip_x) * pose.scale;
             let (rod_x, rod_y) = (offset * cos - along * sin, offset * sin + along * cos);
             let (x, y) = cursor;
             let (dx, dy) = ((x + 576.0).clamp(288.0, 2016.0) - x, 1209.6 - y);
@@ -169,12 +286,13 @@ mod tests {
 
     #[test]
     fn finger_is_drawn_at_cursor_even_during_tap() {
-        let sprites = Sprites::load().unwrap();
-        assert_eq!(HAND_TOP + f64::from(sprites.hand.height()), WRIST);
+        let style = &STYLES[0];
+        let sprites = Sprites::load(style).unwrap();
+        assert_eq!(style.top + f64::from(sprites.hand.height()), style.wrist);
         for press in [0.0, 1.0] {
             let mut output = ImageSurface::create(Format::ARgb32, 800, 600).unwrap();
             let cr = Context::new(&output).unwrap();
-            for node in sprites.nodes(800, 600, (400.0, 300.0), press) {
+            for node in sprites.nodes(800, 600, (400.0, 300.0), press, 0.13) {
                 node.as_ref().draw(&cr);
             }
             drop(cr);
