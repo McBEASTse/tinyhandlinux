@@ -1,0 +1,7 @@
+[Unit]
+Description=TinyHand Wayland presentation pointer
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/tinyhand --daemon
