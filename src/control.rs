@@ -6,21 +6,27 @@ pub fn state_path() -> std::path::PathBuf {
     glib::user_runtime_dir().join("tinyhandlinux-state.json")
 }
 
-pub fn register(launcher: bool) -> Result<gio::Application, glib::Error> {
+pub fn register(action: Option<&gio::SimpleAction>) -> Result<gio::Application, glib::Error> {
     let app = gio::Application::new(
         Some(ID),
-        if launcher {
-            gio::ApplicationFlags::IS_LAUNCHER
-        } else {
+        if action.is_some() {
             gio::ApplicationFlags::empty()
+        } else {
+            gio::ApplicationFlags::IS_LAUNCHER
         },
     );
+    if let Some(action) = action {
+        app.add_action(action);
+    }
     app.register(gio::Cancellable::NONE)?;
     Ok(app)
 }
 
 pub fn send(command: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let app = register(true)?;
+    activate(&register(None)?, command)
+}
+
+fn activate(app: &gio::Application, command: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !app.is_remote() || !app.has_action("command") {
         return Err("TinyHand is not ready; start the user service first".into());
     }
@@ -29,6 +35,31 @@ pub fn send(command: &str) -> Result<(), Box<dyn std::error::Error>> {
         connection.flush_sync(gio::Cancellable::NONE)?;
     }
     Ok(())
+}
+
+pub fn service_toggle() -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(app) = register(None)
+        && app.is_remote()
+    {
+        return activate(&app, "service-toggle");
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty()) {
+        return Err("start TinyHand from a Wayland session (WAYLAND_DISPLAY is unset)".into());
+    }
+    for args in [
+        ["import-environment", "WAYLAND_DISPLAY"],
+        ["start", "tinyhand.service"],
+    ] {
+        if !std::process::Command::new("systemctl")
+            .arg("--user")
+            .args(args)
+            .status()?
+            .success()
+        {
+            return Err(format!("systemctl --user {} {} failed", args[0], args[1]).into());
+        }
+    }
+    send("on")
 }
 
 pub fn valid(command: &str) -> bool {

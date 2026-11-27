@@ -124,7 +124,7 @@ impl Config {
             output.replace_range(..1, "--");
         }
         for (value, command) in [
-            (&self.keys.toggle, "toggle"),
+            (&self.keys.toggle, "service-toggle"),
             (&self.keys.clear, "clear"),
             (&self.keys.passthrough, "passthrough"),
         ] {
@@ -217,8 +217,15 @@ mod tests {
         assert!(!config.hand_sound);
         assert_eq!(config.keys.pointer_button, 3);
         assert_eq!(config.keys.clear, Keys::default().clear);
-        assert!(config.bindings(false).unwrap().contains("SUPER, F8, exec"));
-        assert!(config.bindings(true).unwrap().contains("SUPER + F8"));
+        assert!(
+            config
+                .bindings(false)
+                .unwrap()
+                .contains("SUPER, F8, exec, ~/.local/bin/tinyhand service-toggle")
+        );
+        assert!(config.bindings(true).unwrap().contains(
+            r#"hl.bind("SUPER + F8", hl.dsp.exec_cmd("~/.local/bin/tinyhand service-toggle"))"#
+        ));
         assert!(Config::parse("[keys]\ntoggle = 'H; exec touch bad'\n").is_err());
         assert!(Config::parse("[keys]\nclear = 'ctrl+alt+h'\n").is_err());
         assert!(Config::parse("[keys]\npointer_button = 0\n").is_err());

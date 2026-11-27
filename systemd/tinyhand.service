@@ -3,5 +3,6 @@ Description=TinyHand Wayland presentation pointer
 PartOf=graphical-session.target
 
 [Service]
-Type=exec
+Type=dbus
+BusName=app.tinyhand.Linux
 ExecStart=%h/.local/bin/tinyhand --daemon

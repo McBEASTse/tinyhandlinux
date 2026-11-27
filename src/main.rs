@@ -248,10 +248,6 @@ fn connect_pointer(area: &hand::Hand, pointer: &Rc<Pointer>) {
 
 fn run(daemon: bool) -> Result {
     let config = Config::load()?;
-    let app = control::register(false)?;
-    if app.is_remote() || app.dbus_connection().is_none() {
-        return Err("TinyHand needs a user D-Bus session and only one instance can run".into());
-    }
     gdk::set_allowed_backends("wayland");
     gtk::init()?;
     if !gtk4_layer_shell::is_supported() {
@@ -400,15 +396,30 @@ fn run(daemon: bool) -> Result {
     }
     let action = gio::SimpleAction::new("command", Some(glib::VariantTy::STRING));
     let dispatch = Rc::clone(&overlay);
+    let stopping = loop_.clone();
     action.connect_activate(move |_, value| {
-        if let Some(command) = value.and_then(glib::Variant::str)
-            && control::valid(command)
+        let Some(command) = value.and_then(glib::Variant::str) else {
+            return;
+        };
+        let command = if command == "service-toggle" {
+            if dispatch.window.is_visible() {
+                stopping.quit();
+                return;
+            }
+            "on"
+        } else {
+            command
+        };
+        if control::valid(command)
             && let Err(err) = dispatch.activate(command)
         {
             eprintln!("tinyhand: {err}");
         }
     });
-    app.add_action(&action);
+    let app = control::register(Some(&action))?;
+    if app.is_remote() || app.dbus_connection().is_none() {
+        return Err("TinyHand needs a user D-Bus session and only one instance can run".into());
+    }
     overlay.activate(if daemon { "off" } else { "on" })?;
     loop_.run();
     overlay.window.destroy();
@@ -421,6 +432,7 @@ fn entry() -> Result {
     match args.as_slice() {
         [] => run(false),
         [arg] if arg == "--daemon" => run(true),
+        [arg] if arg == "service-toggle" => control::service_toggle(),
         [arg] if arg == "--print-config" => {
             print!("{}", toml::to_string_pretty(&Config::default())?);
             Ok(())
@@ -435,7 +447,7 @@ fn entry() -> Result {
             Ok(())
         }
         [arg] if arg == "status" => {
-            let _app = control::register(true)?;
+            let _app = control::register(None)?;
             println!("{}", std::fs::read_to_string(control::state_path())?);
             Ok(())
         }
@@ -448,7 +460,7 @@ fn entry() -> Result {
         [arg] if matches!(arg.as_str(), "--help" | "-h") => {
             println!(
                 "Usage: tinyhand [--daemon | --print-config | --check-config | --bindings conf|lua]
-       tinyhand on|off|toggle|clear|passthrough|status|list-styles
+       tinyhand on|off|toggle|service-toggle|clear|passthrough|status|list-styles
        tinyhand style <id> | sound on|off|toggle | tinyhand://<action>"
             );
             Ok(())
