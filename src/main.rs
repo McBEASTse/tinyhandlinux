@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::{cairo, gdk, glib, prelude::*};
+use gtk::{gdk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 const TAP_DURATION: Duration = Duration::from_millis(150);
@@ -43,29 +43,18 @@ fn run(daemon: bool) -> Result<(), Box<dyn std::error::Error>> {
         window.set_anchor(edge, true);
     }
 
-    let area = gtk::DrawingArea::new();
+    let pointer = Rc::new(Pointer::default());
+    let area = hand::Hand::new(Rc::clone(&pointer))?;
     area.set_cursor_from_name(Some("none"));
     window.set_child(Some(&area));
-    let pointer = Rc::new(Pointer::default());
-    let mut png = &include_bytes!("../assets/hand_lavender.png")[..];
-    let image = cairo::ImageSurface::create_from_png(&mut png)?;
-    let drawing = Rc::clone(&pointer);
-    area.set_draw_func(move |_, cr, width, height| {
-        if let Some(cursor) = drawing.cursor.get() {
-            let press = drawing.tap.get().map_or(0.0, |start| {
-                1.0 - (start.elapsed().as_secs_f64() / TAP_DURATION.as_secs_f64()).min(1.0)
-            });
-            if let Err(err) = hand::draw(cr, &image, width, height, cursor, press) {
-                eprintln!("tinyhand: cannot draw hand: {err}");
-            }
-        }
-    });
 
     let motion = gtk::EventControllerMotion::new();
     let moving = Rc::clone(&pointer);
     let track = move |motion: &gtk::EventControllerMotion, x, y| {
-        moving.cursor.set(Some((x, y)));
-        if let Some(area) = motion.widget() {
+        let position = Some((x, y));
+        if moving.cursor.replace(position) != position
+            && let Some(area) = motion.widget()
+        {
             area.queue_draw();
         }
     };

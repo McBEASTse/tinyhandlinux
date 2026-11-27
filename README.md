@@ -1,6 +1,6 @@
 # TinyHand for Hyprland
 
-A toy hand on a stick that points at things on your screen. This Rust port of [TinyHand for macOS](https://github.com/nilbuild/tinyhand) uses GTK4, Cairo and Wayland layer-shell. While visible, the overlay receives mouse input instead of the windows behind it; a left click animates the hand without clicking through. The keyboard stays with the current app.
+A toy hand on a stick that points at things on your screen. This Rust port of [TinyHand for macOS](https://github.com/nilbuild/tinyhand) uses GTK4 and Wayland layer-shell. While visible, the overlay receives mouse input instead of the windows behind it; a left click animates the hand without clicking through. The keyboard stays with the current app.
 
 ## Build and test on Arch Linux
 
@@ -10,7 +10,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-From a terminal **inside Hyprland**, run `./target/release/tinyhand`. Move the mouse and click: the fingertip should track the pointer and the app underneath should not receive the click. Press **Ctrl+C** in the terminal to exit and check that the regular cursor and clicks are back. The PNG is built into the executable.
+From a terminal **inside Hyprland**, run `./target/release/tinyhand`. Move the mouse and click: the fingertip should track the pointer and the app underneath should not receive the click. Press **Ctrl+C** in the terminal to exit and check that the regular cursor and clicks are back. The hand and rod textures are built into the executable and reused across frames. GTK selects the renderer; leave `GSK_RENDERER` unset for normal use.
 
 ## Run as a user service
 
@@ -44,4 +44,4 @@ bind = CTRL ALT, H, exec, systemctl --user kill --signal=SIGUSR1 tinyhand.servic
 
 One hand on one compositor-selected display for now. Use the same shortcut to exit the overlay; Escape stays with the focused app. Drawing, sound, and multi-monitor tracking aren't implemented.
 
-MIT; see [LICENSE](LICENSE). The hand image and pointer geometry come from the original TinyHand.
+MIT; see [LICENSE](LICENSE). The two textures are crops of `assets/hand_lavender.png` from the original TinyHand, which also supplied the pointer geometry.

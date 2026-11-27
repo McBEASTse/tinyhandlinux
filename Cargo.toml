@@ -6,7 +6,6 @@ license = "MIT"
 
 [dependencies]
 gtk4-layer-shell = { version = "0.9", features = ["v1_3"] }
-gtk = { package = "gtk4", version = "0.11" }
-cairo-rs = { version = "0.22", features = ["png"] }
+gtk = { package = "gtk4", version = "0.11", features = ["v4_10"] }
 glib-unix = "0.22"
 libc = "0.2"
